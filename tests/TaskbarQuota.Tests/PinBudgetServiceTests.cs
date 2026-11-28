@@ -12,18 +12,22 @@ namespace TaskbarQuota.Tests;
 [Collection(WidgetRowSettingsCollection.Name)]
 public class PinBudgetServiceTests
 {
-    // Measured tile widths: a two-row provider renders around 223px, a three-row one around 405px.
+    // Synthetic measured widths exercise the budget's handling of providers whose rendered content differs.
     private const int ShortTile = 223;
     private const int LongTile = 405;
 
-    [Theory]
-    [InlineData(1, 225)]
-    [InlineData(2, 225)]
-    [InlineData(3, 405)]
-    [InlineData(4, 405)]
-    public void ATileGrowsByAColumnGroupEveryTwoRows(int rows, int expected)
-        => Assert.Equal(expected, PinBudgetService.EstimateTileWidth(rows));
+    [Fact]
+    public void CompactTileUsesFixedWidthRegardlessOfConfiguredRows()
+    {
+        Assert.Equal(70, PinBudgetService.EstimateTileWidth());
+    }
 
+
+    [Fact]
+    public void FourCompactProvidersFitTheColdStartWidthEstimate()
+    {
+        Assert.True(PinBudgetService.FitsTaskbar(new List<int> { 1, 1, 1, 1 }, availableWidth: 329));
+    }
     [Fact]
     public void RowWidthCountsMarginsAndDividers()
     {
@@ -102,7 +106,7 @@ public class PinBudgetServiceTests
             (ProviderId.Zai, ShortTile), (ProviderId.Claude, ShortTile), (ProviderId.Codex, ShortTile));
         Assert.Empty(PinBudgetService.SelectDrops(before, availableWidth: 728, maxCount: 3));
 
-        // Z.AI gains a third row and becomes a two-group tile.
+        // Z.AI's measured rendered width grows beyond the available span.
         var after = Pinned(
             (ProviderId.Zai, LongTile), (ProviderId.Claude, ShortTile), (ProviderId.Codex, ShortTile));
         Assert.Equal(
@@ -113,11 +117,12 @@ public class PinBudgetServiceTests
     [Fact]
     public void TheTileCapAppliesEvenWhenTheWidthFits()
     {
-        // Four narrow providers would fit a wide bar, but the widget only renders three tiles.
+        // Five narrow providers fit the available width, but the widget renders at most four tiles.
         var pinned = Pinned(
-            (ProviderId.Zai, 100), (ProviderId.Claude, 100), (ProviderId.Codex, 100), (ProviderId.Cursor, 100));
+            (ProviderId.Zai, 100), (ProviderId.Claude, 100), (ProviderId.Codex, 100),
+            (ProviderId.Cursor, 100), (ProviderId.Grok, 100));
 
-        var dropped = PinBudgetService.SelectDrops(pinned, availableWidth: 2000, maxCount: 3);
+        var dropped = PinBudgetService.SelectDrops(pinned, availableWidth: 2000, maxCount: 4);
 
         Assert.Equal(new[] { ProviderId.Zai }, dropped);
     }

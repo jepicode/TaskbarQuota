@@ -41,10 +41,10 @@ TaskbarQuota places a compact, draggable widget next to the notification area. I
 The widget can:
 
 - follow the active tool automatically;
-- keep up to three providers pinned;
+- keep up to four providers pinned, subject to available taskbar space;
 - appear on each taskbar in a multi-monitor setup;
 - run as a floating always-on-top window instead;
-- show bars, percentages, or both, as used or remaining.
+- show each provider's icon and its highest available session or weekly usage percentage.
 
 Click the widget for a quick flyout. Open the main window to see every provider and change settings.
 

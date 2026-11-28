@@ -135,14 +135,13 @@ namespace TaskbarQuota
         }
 
         /// <summary>
-        /// Maximum number of quota tile slots allocated by the widget. The effective display cap is lower
-        /// while the activity widget is enabled because the activity island occupies the same taskbar area.
+        /// Maximum number of quota tile slots allocated by the widget. The activity island shares the
+        /// taskbar surface, but compact quota tiles use the same display cap.
         /// </summary>
-        public const int MaxWidgetTiles = 3;
+        public const int MaxWidgetTiles = 4;
 
-        /// <summary>Effective quota-tile cap: three tiles normally, or two while the activity island is shown.</summary>
-        public static int MaxDisplayedWidgetTiles =>
-            WidgetSettingsService.ShowAgentActivityInWidget ? 2 : MaxWidgetTiles;
+        /// <summary>Effective quota-tile cap.</summary>
+        public static int MaxDisplayedWidgetTiles => MaxWidgetTiles;
 
         /// <summary>
         /// Every provider the taskbar should consider rendering: visible and available PINNED

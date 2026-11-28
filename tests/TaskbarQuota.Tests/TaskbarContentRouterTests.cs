@@ -264,6 +264,23 @@ public class TaskbarContentRouterTests
                 maxCount: 2));
     }
 
+    [Fact]
+    public void FourPinnedProvidersRemainVisibleAndExcludeTheUnpinnedActiveProvider()
+    {
+        ProviderId[] pinsThenActive =
+            [ProviderId.Claude, ProviderId.Codex, ProviderId.Cursor, ProviderId.Grok, ProviderId.Zai];
+
+        Assert.Equal(
+            [ProviderId.Claude, ProviderId.Codex, ProviderId.Cursor, ProviderId.Grok],
+            Route(
+                pinsThenActive,
+                TaskbarPlacementMode.Adaptive,
+                string.Empty,
+                "DISPLAY1",
+                _ => "DISPLAY1",
+                isPinned: provider => provider != ProviderId.Zai));
+    }
+
     private static IReadOnlyList<ProviderId> Route(
         IReadOnlyList<ProviderId> providers,
         TaskbarPlacementMode mode,

@@ -103,6 +103,9 @@ namespace TaskbarQuota.Controls
         internal bool HideCodexResetCredits { get; private set; }
         private bool _forcePercentagesOnly;
         private UsageResult? _lastResult;
+        private string? _lastCompactValue;
+        private const bool CompactPresentation = true;
+
         private ProviderId? _lastAppliedProvider;
         private AgentActivityStatus? _agentStatus;
         private AgentActivitySnapshot _lastActivitySnapshot = new(Array.Empty<AgentActivityItem>());
@@ -144,13 +147,17 @@ namespace TaskbarQuota.Controls
         /// rows and the display mode, are computed directly instead.
         /// </summary>
         public int MeasureDesiredWidth()
-            => CalculateDesiredWidth(CurrentRows(),
-                _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current);
+            => CompactPresentation
+                ? MeasureCompactWidth(_lastCompactValue ?? "--")
+                : CalculateDesiredWidth(CurrentRows(),
+                    _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current);
 
         internal int MeasureDesiredWidth(bool hideCodexResetCredits)
-            => hideCodexResetCredits == HideCodexResetCredits ? DesiredLogicalWidth
-                : _alternateResetWidth ??= CalculateDesiredWidth(CurrentRows(hideCodexResetCredits),
-                    _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current);
+            => CompactPresentation
+                ? MeasureCompactWidth(_lastCompactValue ?? "--")
+                : hideCodexResetCredits == HideCodexResetCredits ? DesiredLogicalWidth
+                    : _alternateResetWidth ??= CalculateDesiredWidth(CurrentRows(hideCodexResetCredits),
+                        _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current);
 
         internal void SetHideCodexResetCredits(bool hide)
         {
@@ -278,7 +285,11 @@ namespace TaskbarQuota.Controls
                 BadgeText.Visibility = Visibility.Visible;
             }
 
-            ApplySourceBadge(result);
+            if (CompactPresentation)
+            {
+                ApplyCompactResult(result, isFirstReveal, providerChanged);
+                return;
+            }
 
             _forcePercentagesOnly = false;
             if (result.IsPending && result.Fetch is null)
@@ -1351,8 +1362,121 @@ namespace TaskbarQuota.Controls
             return animation;
         }
 
+        private void ApplyCompactResult(UsageResult result, bool isFirstReveal, bool providerChanged)
+        {
+            string value;
+            string tooltip;
+            var widgetName = WidgetDisplayName(result.DisplayName);
+
+            if (result.IsPending && result.Fetch is null)
+            {
+                value = "--";
+                tooltip = $"{widgetName}: {result.Error ?? "Loading..."}";
+            }
+            else if (!result.Ok || result.Fetch is null)
+            {
+                value = "!";
+                var sourceText = result.Source.IsKnown ? $" {result.Source.ShortViaText}" : "";
+                tooltip = $"{widgetName}{sourceText}: {result.Error ?? "Unavailable"}";
+            }
+            else if (TryGetMaximumConsumedPercent(result.Id, result.Fetch.Usage, out var usedPercent))
+            {
+                value = Math.Round(usedPercent, MidpointRounding.AwayFromZero)
+                    .ToString("0", CultureInfo.InvariantCulture) + "%";
+                tooltip = $"{WidgetTooltipTitle(widgetName, result.Source)}: {value} used";
+                if (result.IsStale)
+                    tooltip += "\nRestored value; awaiting live confirmation.";
+            }
+            else
+            {
+                value = "--";
+                tooltip = $"{WidgetTooltipTitle(widgetName, result.Source)}: Usage unavailable";
+                if (result.IsStale)
+                    tooltip += "\nRestored value; awaiting live confirmation.";
+            }
+
+            _lastCompactValue = value;
+            RenderCompactValue(value);
+            AnimateRender(isFirstReveal, providerSwitch: providerChanged);
+            ToolTipService.SetToolTip(this, tooltip);
+        }
+
+        internal static bool TryGetMaximumConsumedPercent(ProviderId id, UsageSnapshot usage, out double maximum)
+        {
+            bool found = false;
+            double foundMaximum = 0;
+
+            void Include(RateWindow? window)
+            {
+                if (window is not { IsIncluded: true } || !double.IsFinite(window.UsedPercent))
+                    return;
+
+                double used = Math.Clamp(window.UsedPercent, 0, 100);
+                if (!found || used > foundMaximum)
+                    foundMaximum = used;
+                found = true;
+            }
+
+            if (usage.HasPrimaryWindow)
+                Include(usage.Primary);
+            Include(usage.Secondary);
+
+            if (id == ProviderId.Antigravity)
+            {
+                Include(usage.ModelSpecific);
+                Include(usage.Monthly);
+                foreach (var extra in usage.ExtraRateWindows)
+                    Include(extra.Window);
+            }
+
+            maximum = foundMaximum;
+            return found;
+        }
+
+        private static double CompactValueWidth(string value)
+            => Math.Ceiling(MeasureTextWidth(value, WidgetFontSize + 1) + 4);
+
+        private int MeasureCompactWidth(string value)
+            => (int)Math.Ceiling(
+                IconHostSizePercentagesOnly + PanelColumnSpacing + CompactValueWidth(value)
+                + Root.Padding.Left + Root.Padding.Right + WidthSlack);
+
+        private void RenderCompactValue(string value)
+        {
+            _alternateResetWidth = null;
+            ClearDynamicContent();
+            Panel.RowDefinitions.Clear();
+            Panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Panel.ColumnSpacing = PanelColumnSpacing;
+            IconColumn.Width = new GridLength(IconHostSizePercentagesOnly);
+            BadgeHost.Width = IconHostSizePercentagesOnly;
+            BadgeHost.Height = IconHostSizePercentagesOnly;
+            Grid.SetColumn(BadgeHost, 0);
+            Grid.SetRow(BadgeHost, 0);
+            Grid.SetRowSpan(BadgeHost, 1);
+
+            double valueWidth = CompactValueWidth(value);
+            Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(valueWidth) });
+            var text = CreateText(value, 1, TextAlignment.Center, WidgetFontSize + 1);
+            text.Foreground = Foreground;
+            text.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(text, 1);
+            Grid.SetRow(text, 0);
+            Panel.Children.Add(text);
+
+            ApplyTaskbarForeground();
+            DesiredLogicalWidth = MeasureCompactWidth(value);
+            DesiredHostWidthChanged?.Invoke(DesiredLogicalWidth);
+        }
+
         private void RenderRows()
         {
+            if (CompactPresentation)
+            {
+                RenderCompactValue(_lastCompactValue ?? "--");
+                return;
+            }
+
             _alternateResetWidth = null;
             var mode = _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current;
 
@@ -1360,7 +1484,6 @@ namespace TaskbarQuota.Controls
             ConfigureStaticColumns(mode);
 
             var rows = CurrentRows();
-
             bool showBars = mode is WidgetDisplayMode.BarsOnly or WidgetDisplayMode.BarsAndPercentages;
             bool showPercentages = mode is WidgetDisplayMode.PercentagesOnly or WidgetDisplayMode.BarsAndPercentages;
             double barWidth = mode == WidgetDisplayMode.BarsAndPercentages
@@ -1373,9 +1496,6 @@ namespace TaskbarQuota.Controls
                 int row = i % MaxRowsPerGroup;
                 int groupStart = group * MaxRowsPerGroup;
                 int groupCount = Math.Min(MaxRowsPerGroup, rows.Count - groupStart);
-                // Only a tile that holds ONE row overall gets the full-height treatment (the Grok/Copilot
-                // credits meter). A trailing lone row in a multi-group tile stays on the top line, level
-                // with the first row of the group beside it — centring it there just reads as misaligned.
                 bool isSingleRowGroup = rows.Count == 1 && groupCount == 1;
                 var layout = CalculateLayoutMetrics(rows, mode, group);
                 int firstColumn = EnsureGroupColumns(mode, group, layout);
