@@ -82,6 +82,7 @@ namespace TaskbarQuota.Views
             {
                 WidgetDisplayMode.PercentagesOnly => 1,
                 WidgetDisplayMode.BarsAndPercentages => 2,
+                WidgetDisplayMode.Compact => 3,
                 _ => 0,
             };
             PercentageModeCombo.SelectedIndex = WidgetSettingsService.CurrentPercentageMode == PercentageDisplayMode.Remaining ? 1 : 0;
@@ -842,8 +843,9 @@ namespace TaskbarQuota.Views
         private void OnWidgetSettingsChanged(object? sender, System.EventArgs e)
             => DispatcherQueue.TryEnqueue(() =>
             {
-                // Writing back the current value re-applies the same setting, which the Apply* methods
-                // ignore — no feedback loop with the slider/toggle change handlers.
+                // Synchronize externally changed display modes without feeding the selection back into Apply.
+                SyncWidgetMode(WidgetSettingsService.Current);
+
                 if (FloatingClickThroughToggle.IsOn != WidgetSettingsService.FloatingClickThrough)
                     FloatingClickThroughToggle.IsOn = WidgetSettingsService.FloatingClickThrough;
 
@@ -854,6 +856,29 @@ namespace TaskbarQuota.Views
                 // Right-clicking the HUD or the flyout's surface button can switch surfaces while open.
                 SyncSurface(WidgetSettingsService.CurrentSurface);
             });
+
+        private void SyncWidgetMode(WidgetDisplayMode mode)
+        {
+            int index = mode switch
+            {
+                WidgetDisplayMode.PercentagesOnly => 1,
+                WidgetDisplayMode.BarsAndPercentages => 2,
+                WidgetDisplayMode.Compact => 3,
+                _ => 0,
+            };
+            if (WidgetModeCombo.SelectedIndex == index)
+                return;
+
+            _isInitializing = true;
+            try
+            {
+                WidgetModeCombo.SelectedIndex = index;
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
+        }
 
         private void SyncSurface(WidgetSurfaceMode surface)
         {
@@ -886,18 +911,21 @@ namespace TaskbarQuota.Views
 
         private void OnWidgetModeChanged(object sender, SelectionChangedEventArgs e)
         {
+            if (_isInitializing)
+                return;
+
             if (WidgetModeCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
             {
                 var mode = tag switch
                 {
                     "PercentagesOnly" => WidgetDisplayMode.PercentagesOnly,
                     "BarsAndPercentages" => WidgetDisplayMode.BarsAndPercentages,
+                    "Compact" => WidgetDisplayMode.Compact,
                     _ => WidgetDisplayMode.BarsOnly,
                 };
                 WidgetSettingsService.Apply(mode);
             }
         }
-
         private async void OnStartupToggled(object sender, RoutedEventArgs e)
         {
             if (_isInitializing || _updatingStartupToggle)

@@ -44,7 +44,8 @@ The widget can:
 - keep up to four providers pinned, subject to available taskbar space;
 - appear on each taskbar in a multi-monitor setup;
 - run as a floating always-on-top window instead;
-- show each provider's icon and its highest available session or weekly usage percentage.
+- show bars, percentages, or both, as used or remaining;
+- optionally use Compact mode to show each provider's icon and highest available usage percentage.
 
 Click the widget for a quick flyout. Open the main window to see every provider and change settings.
 

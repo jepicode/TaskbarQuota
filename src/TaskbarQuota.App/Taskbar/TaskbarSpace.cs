@@ -98,11 +98,10 @@ internal static class TaskbarSpace
         Volatile.Write(ref compatibilityWidth, widest);
     }
 
-    // Real rendered width per provider. The budget used to model this — an icon plus a column group per
-    // two rows — which is close but not close enough: a Credits row or a long label puts a tile tens of
-    // pixels over the model, and at that error a set that genuinely fits gets refused. The widget measures
-    // every tile it lays out anyway, so the exact numbers are recorded here and used in preference.
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Usage.ProviderId, int> Measured = new();
+    // Widths are tied to the display mode in which the widget measured them. A mode switch immediately
+    // makes the old measurements unavailable until each tile reports its new rendered width.
+    private readonly record struct TileWidthMeasurement(int Width, WidgetDisplayMode Mode);
+    private static readonly ConcurrentDictionary<Usage.ProviderId, TileWidthMeasurement> Measured = new();
     private static readonly ConcurrentDictionary<string, int> AvailableByDisplay =
         new(StringComparer.OrdinalIgnoreCase);
     private static int compatibilityWidth = UnknownWidth;
@@ -124,9 +123,19 @@ internal static class TaskbarSpace
     public static void RecordTileWidth(Usage.ProviderId provider, int logicalWidth)
     {
         if (logicalWidth > 0)
-            Measured[provider] = logicalWidth;
+            Measured[provider] = new TileWidthMeasurement(logicalWidth, WidgetSettingsService.Current);
     }
 
     public static bool TryGetTileWidth(Usage.ProviderId provider, out int logicalWidth)
-        => Measured.TryGetValue(provider, out logicalWidth);
+    {
+        if (Measured.TryGetValue(provider, out TileWidthMeasurement measurement)
+            && measurement.Mode == WidgetSettingsService.Current)
+        {
+            logicalWidth = measurement.Width;
+            return true;
+        }
+
+        logicalWidth = 0;
+        return false;
+    }
 }

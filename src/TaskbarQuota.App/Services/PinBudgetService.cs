@@ -51,6 +51,10 @@ public static class PinBudgetService
     // Compact tile is an icon plus the highest-usage percentage. Use a conservative fixed estimate until
     // the widget reports the real content-sized width; four estimated tiles plus chrome fit a 329px span.
     private const int EstimatedCompactTileLogicalPx = 70;
+    // Preserve the original row-based estimate for the default display.
+    private const int TileBaseLogicalPx = 45;
+    private const int TileGroupLogicalPx = 180;
+    private const int RowsPerGroup = 2;
     private const int TileMarginLogicalPx = 4;
     private const int TileSeparatorLogicalPx = 7;
     // Slack for a set containing a provider that has never been rendered, whose width can only be modelled.
@@ -60,8 +64,14 @@ public static class PinBudgetService
 
     private static BudgetHysteresisState budgetHysteresis;
 
-    /// <summary>Estimated width of a compact provider tile before its first render measurement.</summary>
-    internal static int EstimateTileWidth() => EstimatedCompactTileLogicalPx;
+    /// <summary>Width a provider tile takes when it has not yet been measured.</summary>
+    internal static int EstimateTileWidth(int rows)
+        => EstimateTileWidth(rows, WidgetSettingsService.Current);
+
+    internal static int EstimateTileWidth(int rows, WidgetDisplayMode mode)
+        => mode == WidgetDisplayMode.Compact
+            ? EstimatedCompactTileLogicalPx
+            : TileBaseLogicalPx + (((Math.Max(1, rows) + RowsPerGroup - 1) / RowsPerGroup) * TileGroupLogicalPx);
 
     /// <summary>Width a whole row of tiles takes, including margins and dividers.</summary>
     internal static int RowWidth(IReadOnlyList<int> tileWidths)
@@ -72,9 +82,9 @@ public static class PinBudgetService
         return total;
     }
 
-    /// <summary>Width a whole row takes, given each tile's row count. Modelled, for tests and estimates.</summary>
+    /// <summary>Width a whole row takes, given each tile's row count.</summary>
     internal static int EstimateRowWidth(IReadOnlyList<int> rowCounts)
-        => RowWidth(rowCounts.Select(_ => EstimateTileWidth()).ToList());
+        => RowWidth(rowCounts.Select(rows => EstimateTileWidth(rows)).ToList());
 
     /// <summary>
     /// A provider's tile width: what the widget actually measured for it, or the model when it has never
@@ -83,7 +93,7 @@ public static class PinBudgetService
     private static int TileWidth(ProviderId provider)
         => TaskbarSpace.TryGetTileWidth(provider, out int measured)
             ? measured
-            : EstimateTileWidth();
+            : EstimateTileWidth(RowCount(provider));
 
     private static bool IsTileWidthMeasured(ProviderId provider)
         => TaskbarSpace.TryGetTileWidth(provider, out _);
@@ -94,7 +104,13 @@ public static class PinBudgetService
     /// in that window would look broken.
     /// </summary>
     internal static bool FitsTaskbar(IReadOnlyList<int> rowCounts, int availableWidth)
-        => FitsWidth(rowCounts.Select(_ => EstimateTileWidth()).ToList(), availableWidth, EstimatedFitMarginLogicalPx);
+        => FitsTaskbar(rowCounts, availableWidth, WidgetSettingsService.Current);
+
+    internal static bool FitsTaskbar(
+        IReadOnlyList<int> rowCounts,
+        int availableWidth,
+        WidgetDisplayMode mode)
+        => FitsWidth(rowCounts.Select(rows => EstimateTileWidth(rows, mode)).ToList(), availableWidth, EstimatedFitMarginLogicalPx);
 
     private static bool FitsWidth(IReadOnlyList<int> tileWidths, int availableWidth, int margin)
         => availableWidth <= TaskbarSpace.UnknownWidth
@@ -545,6 +561,7 @@ public static class PinBudgetService
         builder.Append((int)WidgetSettingsService.CurrentSurface).Append('|')
             .Append((int)WidgetSettingsService.CurrentTaskbarPlacement).Append('|')
             .Append(WidgetSettingsService.SelectedTaskbarDisplayKey).Append('|')
+            .Append((int)WidgetSettingsService.Current).Append('|')
             .Append(UsageCoordinator.MaxDisplayedWidgetTiles);
 
         foreach (var provider in providers.OrderBy(provider => provider))

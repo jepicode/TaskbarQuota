@@ -14,6 +14,7 @@ public enum WidgetDisplayMode
     BarsOnly = 0,
     PercentagesOnly = 1,
     BarsAndPercentages = 2,
+    Compact = 3,
 }
 
 public enum PercentageDisplayMode
@@ -325,6 +326,9 @@ public static class WidgetSettingsService
         foreach (var pair in LoadPinnedProviderDisplays())
             PinnedProviderDisplays[pair.Key] = pair.Value;
     }
+    internal static void ReloadDisplayModeForTesting() =>
+        Current = LoadWidgetDisplayMode();
+
 
     internal static void RestoreTaskbarPlacementForTesting(
         TaskbarPlacementMode mode,

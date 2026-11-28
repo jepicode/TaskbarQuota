@@ -104,7 +104,10 @@ namespace TaskbarQuota.Controls
         private bool _forcePercentagesOnly;
         private UsageResult? _lastResult;
         private string? _lastCompactValue;
-        private const bool CompactPresentation = true;
+        private bool CompactPresentation => IsCompactPresentation(WidgetSettingsService.Current);
+
+        internal static bool IsCompactPresentation(WidgetDisplayMode mode)
+            => mode == WidgetDisplayMode.Compact;
 
         private ProviderId? _lastAppliedProvider;
         private AgentActivityStatus? _agentStatus;

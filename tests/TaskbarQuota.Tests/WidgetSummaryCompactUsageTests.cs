@@ -5,6 +5,14 @@ namespace TaskbarQuota.Tests;
 
 public class WidgetSummaryCompactUsageTests
 {
+    [Theory]
+    [InlineData(WidgetDisplayMode.BarsOnly, false)]
+    [InlineData(WidgetDisplayMode.PercentagesOnly, false)]
+    [InlineData(WidgetDisplayMode.BarsAndPercentages, false)]
+    [InlineData(WidgetDisplayMode.Compact, true)]
+    public void CompactPresentation_IsEnabledOnlyForTheOptInMode(WidgetDisplayMode mode, bool expected)
+        => Assert.Equal(expected, WidgetSummary.IsCompactPresentation(mode));
+
     [Fact]
     public void MaximumConsumedPercent_UsesHighestIncludedSessionOrWeeklyWindow()
     {

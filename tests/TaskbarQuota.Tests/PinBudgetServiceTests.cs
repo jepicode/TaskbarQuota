@@ -17,16 +17,16 @@ public class PinBudgetServiceTests
     private const int LongTile = 405;
 
     [Fact]
-    public void CompactTileUsesFixedWidthRegardlessOfConfiguredRows()
+    public void EstimatedWidthsMatchCompactAndOriginalRowBasedModes()
     {
-        Assert.Equal(70, PinBudgetService.EstimateTileWidth());
-    }
-
-
-    [Fact]
-    public void FourCompactProvidersFitTheColdStartWidthEstimate()
-    {
-        Assert.True(PinBudgetService.FitsTaskbar(new List<int> { 1, 1, 1, 1 }, availableWidth: 329));
+        Assert.Equal(70, PinBudgetService.EstimateTileWidth(1, WidgetDisplayMode.Compact));
+        Assert.Equal(70, PinBudgetService.EstimateTileWidth(4, WidgetDisplayMode.Compact));
+        Assert.Equal(225, PinBudgetService.EstimateTileWidth(1, WidgetDisplayMode.BarsOnly));
+        Assert.Equal(405, PinBudgetService.EstimateTileWidth(3, WidgetDisplayMode.BarsOnly));
+        Assert.True(PinBudgetService.FitsTaskbar(
+            new List<int> { 1, 1, 1, 1 },
+            availableWidth: 329,
+            mode: WidgetDisplayMode.Compact));
     }
     [Fact]
     public void RowWidthCountsMarginsAndDividers()
@@ -370,6 +370,35 @@ public class PinBudgetServiceTests
         Assert.Empty(TaskbarSpace.KnownDisplayKeys);
         Assert.Equal(TaskbarSpace.UnknownWidth, TaskbarSpace.AvailableLogicalWidth);
     }
+
+    [Fact]
+    public void TileWidthMeasurementsFromPreviousDisplayModeAreIgnored()
+    {
+        var previousMode = WidgetSettingsService.Current;
+        var provider = ProviderId.Zai;
+        var alternateMode = previousMode == WidgetDisplayMode.Compact
+            ? WidgetDisplayMode.BarsOnly
+            : WidgetDisplayMode.Compact;
+        try
+        {
+            TaskbarSpace.RecordTileWidth(provider, 123);
+            Assert.True(TaskbarSpace.TryGetTileWidth(provider, out int measured));
+            Assert.Equal(123, measured);
+
+            WidgetSettingsService.Apply(alternateMode);
+
+            Assert.False(TaskbarSpace.TryGetTileWidth(provider, out _));
+            TaskbarSpace.RecordTileWidth(provider, 456);
+            Assert.True(TaskbarSpace.TryGetTileWidth(provider, out measured));
+            Assert.Equal(456, measured);
+        }
+        finally
+        {
+            WidgetSettingsService.Apply(previousMode);
+            TaskbarSpace.RecordTileWidth(provider, 123);
+        }
+    }
+
 
     private static List<(ProviderId, int)> Pinned(params (ProviderId, int)[] entries) => [.. entries];
 }
