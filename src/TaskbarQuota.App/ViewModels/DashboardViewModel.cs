@@ -51,6 +51,7 @@ namespace TaskbarQuota.ViewModels
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             WidgetSettingsService.PercentageModeChanged += OnPercentageModeChanged;
+            WidgetSettingsService.UsageBarColorModeChanged += OnPercentageModeChanged;
             WidgetSettingsService.Changed += OnWidgetSettingsChanged;
             WidgetSettingsService.DashboardCompositionChanged += OnDashboardCompositionChanged;
             UsageCoordinator.Instance.StateChanged += OnCoordinatorStateChanged;
@@ -570,7 +571,7 @@ namespace TaskbarQuota.ViewModels
 
             if (usage.ResetCredits is { } resetCredits)
             {
-                sb.Append('|').Append(resetCredits.AvailableCount);
+                sb.Append('|').Append(resetCredits.AvailableCount).Append('|').Append(resetCredits.CachedAt);
                 foreach (var credit in resetCredits.Credits)
                 {
                     sb.Append('|').Append(credit.Status)
@@ -628,6 +629,7 @@ namespace TaskbarQuota.ViewModels
         public void Dispose()
         {
             WidgetSettingsService.PercentageModeChanged -= OnPercentageModeChanged;
+            WidgetSettingsService.UsageBarColorModeChanged -= OnPercentageModeChanged;
             WidgetSettingsService.Changed -= OnWidgetSettingsChanged;
             WidgetSettingsService.DashboardCompositionChanged -= OnDashboardCompositionChanged;
             UsageCoordinator.Instance.StateChanged -= OnCoordinatorStateChanged;

@@ -74,9 +74,20 @@ namespace TaskbarQuota.Taskbar
         private static int _uiHeartbeatMisses;
         private static int _uiWatchdogStopping;
         private static int _uiWatchdogRestartRequested;
+        private static int _layoutFailurePending;
+        private static readonly RecoveryRestartBudget RecoveryBudget;
+        private static readonly Stopwatch RecoveryHealthClock;
         private const int UiWatchdogMissLimit = 3;
 
         private static bool IsFloatingSurface => _activeSurface == WidgetSurfaceMode.Floating;
+
+        static TaskBarManager()
+        {
+            // An explicit constructor prevents eager beforefieldinit from reading Program's
+            // recovery attempt before startup has parsed it.
+            RecoveryBudget = new(Program.RecoveryAttempt);
+            RecoveryHealthClock = Stopwatch.StartNew();
+        }
 
         /// <summary>
         /// Background heartbeat for the dispatcher thread (issue #70). Every 5 s a thread-pool timer
@@ -91,7 +102,6 @@ namespace TaskbarQuota.Taskbar
                 return;
 
             Interlocked.Exchange(ref _uiWatchdogStopping, 0);
-            Interlocked.Exchange(ref _uiWatchdogRestartRequested, 0);
             Interlocked.Exchange(ref _uiHeartbeat, 0);
             Interlocked.Exchange(ref _uiHeartbeatObserved, -1);
             Interlocked.Exchange(ref _uiHeartbeatMisses, 0);
@@ -108,6 +118,11 @@ namespace TaskbarQuota.Taskbar
 
             try
             {
+                if (Volatile.Read(ref _layoutFailurePending) != 0)
+                {
+                    TryRequestUiRestart("XAML layout cycle");
+                    return;
+                }
                 try
                 {
                     _dispatcher?.TryEnqueue(() => Interlocked.Increment(ref _uiHeartbeat));
@@ -134,17 +149,12 @@ namespace TaskbarQuota.Taskbar
                 if (ShouldRestartUiWatchdog(
                     misses,
                     App.IsQuitting,
-                    Volatile.Read(ref _uiWatchdogRestartRequested) != 0)
-                    && Interlocked.CompareExchange(ref _uiWatchdogRestartRequested, 1, 0) == 0)
+                    Volatile.Read(ref _uiWatchdogRestartRequested) != 0))
                 {
                     Log.Error("UI thread stopped servicing heartbeats for ~15s; taskbar widget is dead until " +
                               "the app is restarted (likely WinUI stowed exception, issue #70). Requesting " +
                               "an automatic restart; background services are still running.");
-                    if (!RequestUiRestart())
-                    {
-                        // Do not leave the one-shot latch set after a failed spawn — later ticks must retry.
-                        Interlocked.Exchange(ref _uiWatchdogRestartRequested, 0);
-                    }
+                    TryRequestUiRestart("UI watchdog");
                 }
             }
             catch (Exception ex)
@@ -158,27 +168,45 @@ namespace TaskbarQuota.Taskbar
         internal static bool ShouldRestartUiWatchdog(int misses, bool isQuitting, bool restartRequested)
             => misses >= UiWatchdogMissLimit && !isQuitting && !restartRequested;
 
+        private static void TryRequestUiRestart(string reason)
+        {
+            if (App.IsQuitting || Volatile.Read(ref _uiWatchdogStopping) != 0
+                || Interlocked.CompareExchange(ref _uiWatchdogRestartRequested, 1, 0) != 0)
+                return;
+            if (!RequestUiRestart(reason))
+                Interlocked.Exchange(ref _uiWatchdogRestartRequested, 0);
+        }
+
         /// <summary>
         /// Best-effort recovery for a dead dispatcher. <see cref="AppInstance.Restart"/> needs a foreground
         /// window and will not return on success, so a tray-only widget with a wedged UI thread has to
-        /// unregister the single-instance key and start a replacement process itself.
-        /// Returns true when a new process was started (this process should then exit).
+        /// start a replacement that waits for this process to exit before registering its key.
+        /// Returns true when the request was accepted or its retry budget was exhausted.
         /// </summary>
-        private static bool RequestUiRestart()
+        private static bool RequestUiRestart(string recoveryReason)
         {
+            if (!RecoveryBudget.TryGetNextAttempt(out int attempt))
+            {
+                Log.Error("Automatic UI recovery limit reached. Restart the application manually to try again.");
+                // Leave the request guard set, so the watchdog cannot repeatedly spawn or log.
+                return true;
+            }
+            using var predecessor = Process.GetCurrentProcess();
+            var arguments = RecoveryStartup.CreateArguments(StartupSettingsService.StartupArgument,
+                new RecoveryStartup.Context(Environment.ProcessId, predecessor.StartTime.ToUniversalTime().Ticks, attempt));
             try
             {
-                var reason = AppInstance.Restart(StartupSettingsService.StartupArgument);
-                Log.Error($"UI watchdog AppInstance.Restart returned {reason}; falling back to a new process");
+                var reason = AppInstance.Restart(arguments);
+                Log.Error($"{recoveryReason}: AppInstance.Restart returned {reason}; falling back to a new process");
             }
             catch (Exception ex)
             {
-                Log.Error(ex, "UI watchdog AppInstance.Restart threw; falling back to a new process");
+                Log.Error(ex, $"{recoveryReason}: AppInstance.Restart threw; falling back to a new process");
             }
 
-            if (!TrySpawnReplacementProcess())
+            if (!TrySpawnReplacementProcess(recoveryReason, arguments))
             {
-                Log.Error("UI watchdog could not start a replacement process; will retry on the next miss streak");
+                Log.Error($"{recoveryReason}: could not start a replacement process; the background watchdog will retry");
                 return false;
             }
 
@@ -186,7 +214,7 @@ namespace TaskbarQuota.Taskbar
             return true;
         }
 
-        private static bool TrySpawnReplacementProcess()
+        private static bool TrySpawnReplacementProcess(string recoveryReason, string arguments)
         {
             var path = Environment.ProcessPath;
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
@@ -197,20 +225,13 @@ namespace TaskbarQuota.Taskbar
 
             try
             {
-                AppInstance.GetCurrent().UnregisterKey();
-            }
-            catch (Exception ex)
-            {
-                Log.Warning(ex, "UI watchdog could not unregister the single-instance key");
-            }
-
-            try
-            {
                 var started = Process.Start(new ProcessStartInfo
                 {
                     FileName = path,
-                    Arguments = StartupSettingsService.StartupArgument,
+                    Arguments = arguments,
                     UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
                 });
                 if (started is null)
                 {
@@ -218,7 +239,8 @@ namespace TaskbarQuota.Taskbar
                     return false;
                 }
 
-                Log.Error($"UI watchdog started replacement pid {started.Id}");
+                Log.Error($"{recoveryReason}: started replacement pid {started.Id}, waiting for predecessor pid {Environment.ProcessId}");
+                started.Dispose();
                 return true;
             }
             catch (Exception ex)
@@ -285,7 +307,7 @@ namespace TaskbarQuota.Taskbar
             OnActiveToolPresenceChanged(UsageCoordinator.Instance.IsActiveToolPresent);
         }
 
-        private static void ApplySurfaceFromSettings()
+        private static void ApplySurfaceFromSettings(bool allowEmptyActivityGrace = true)
         {
             var desired = WidgetSettingsService.CurrentSurface;
             if (desired == WidgetSurfaceMode.Floating)
@@ -293,7 +315,7 @@ namespace TaskbarQuota.Taskbar
                 DisposeAllTaskbarWidgets();
                 EnsureFloatingWindow();
                 _activeSurface = WidgetSurfaceMode.Floating;
-                SyncFloatingState();
+                SyncFloatingState(allowEmptyActivityGrace);
             }
             else
             {
@@ -308,7 +330,7 @@ namespace TaskbarQuota.Taskbar
                 {
                     EnsureWidgets();
                 }
-                SyncWidgetState();
+                SyncWidgetState(allowEmptyActivityGrace);
                 ScheduleFloatingPrewarm();
             }
         }
@@ -364,7 +386,7 @@ namespace TaskbarQuota.Taskbar
         /// Pushes providers, activity, and visibility into the floating window.
         /// Returns false when the surface is unavailable or has nothing to show.
         /// </summary>
-        private static bool SyncFloatingSurface()
+        private static bool SyncFloatingSurface(bool allowEmptyActivityGrace = true)
         {
             if (_floatingWindow is not { IsAlive: true })
                 return false;
@@ -372,9 +394,7 @@ namespace TaskbarQuota.Taskbar
             var coordinator = UsageCoordinator.Instance;
             var providers = ProviderDisplayOrderService.Sort(coordinator.WidgetDisplayProviders
                 .Take(UsageCoordinator.MaxDisplayedWidgetTiles));
-            var activity = AgentActivityService.Instance.Snapshot;
-
-            _floatingWindow.SetActivitySnapshot(activity);
+            SyncFloatingActivity(allowEmptyActivityGrace);
             _floatingWindow.SetDisplayProviders(providers, coordinator.ActiveProvider);
 
             // Consult the content actually applied by the floating host. A transient empty scan may be
@@ -390,9 +410,16 @@ namespace TaskbarQuota.Taskbar
             return true;
         }
 
-        private static void SyncFloatingState()
+        private static void SyncFloatingActivity(bool allowEmptyActivityGrace = true)
         {
-            if (!SyncFloatingSurface())
+            var sourceActivity = AgentActivityService.Instance.Snapshot;
+            _floatingWindow?.SetActivitySnapshot(VisibleWidgetActivity(sourceActivity),
+                allowEmptyGrace: allowEmptyActivityGrace && sourceActivity.Primary is null);
+        }
+
+        private static void SyncFloatingState(bool allowEmptyActivityGrace = true)
+        {
+            if (!SyncFloatingSurface(allowEmptyActivityGrace))
                 return;
 
             var coordinator = UsageCoordinator.Instance;
@@ -554,6 +581,11 @@ namespace TaskbarQuota.Taskbar
             _widgetHealthTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
             _widgetHealthTimer.Tick += (_, _) =>
             {
+                if (Volatile.Read(ref _layoutFailurePending) == 0
+                    && RecoveryBudget.ReportHealthyTick(RecoveryHealthClock.Elapsed))
+                {
+                    Interlocked.Exchange(ref _uiWatchdogRestartRequested, 0);
+                }
                 if (IsFloatingSurface)
                 {
                     bool recreated = false;
@@ -568,8 +600,8 @@ namespace TaskbarQuota.Taskbar
                     // leave the HUD gone until the next process restart.
                     if (recreated || NeedsFloatingResync())
                         SyncFloatingState();
-
-                    _floatingWindow?.SetActivitySnapshot(AgentActivityService.Instance.Snapshot);
+                    else
+                        SyncFloatingActivity();
 
                     RefreshPinnedTiles();
                     Services.PinBudgetService.EnforceBudget();
@@ -852,9 +884,26 @@ namespace TaskbarQuota.Taskbar
         private static void OnTopologyChanged(TopologyChange change)
             => _dispatcher?.TryEnqueue(() => ScheduleTopologyRecovery(change));
 
-        // A tile that hit a XAML layout cycle stops redrawing while still accepting results.
-        public static void RebuildAfterLayoutFailure()
-            => OnTopologyChanged(new TopologyChange(TopologyChangeKind.LayoutFailure, "layout cycle"));
+        // A handled layout cycle permanently stops WinUI's rendering clock on this UI thread.
+        // Neither a XAML timer nor a new host on the same thread can repair it: recover the process.
+        public static void RestartAfterLayoutFailure()
+        {
+            if (App.IsQuitting)
+                return;
+            Interlocked.Exchange(ref _layoutFailurePending, 1);
+            StartUiWatchdog();
+            Log.Error("XAML layout cycle left the render clock unusable; requesting process recovery.");
+            try
+            {
+                var dispatcher = _dispatcher ?? App.Dispatcher;
+                if (dispatcher?.TryEnqueue(() => TryRequestUiRestart("XAML layout cycle")) != true)
+                    Log.Warning("Could not enqueue XAML recovery; the background watchdog will retry.");
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Could not enqueue XAML recovery; the background watchdog will retry.");
+            }
+        }
 
         private static void ScheduleTopologyRecovery(TopologyChange change)
         {
@@ -955,6 +1004,7 @@ namespace TaskbarQuota.Taskbar
             TaskBarWidget widget,
             AgentActivitySnapshot snapshot)
         {
+            snapshot = VisibleWidgetActivity(snapshot);
             var available = Widgets.Values
                 .Where(candidate => candidate.IsAlive)
                 .Select(candidate => candidate.DisplayKey)
@@ -972,19 +1022,35 @@ namespace TaskbarQuota.Taskbar
                 provider => ResolveDisplayKey(WidgetSettingsService.GetPinnedProviderDisplay(provider)));
         }
 
+        internal static AgentActivitySnapshot VisibleWidgetActivity(AgentActivitySnapshot snapshot)
+        {
+            bool IsVisible(AgentActivityItem item)
+                => WidgetSettingsService.IsProviderVisible(item.Provider)
+                    && !ProviderDiscoveryService.IsExplicitlyDisabled(item.Provider);
+
+            // Widget visibility covers both quota tiles and activity. Keep the shared history intact
+            // so hiding a provider on this surface doesn't discard its dashboard sessions.
+            return new AgentActivitySnapshot(
+                snapshot.Items.Where(IsVisible).ToArray(),
+                snapshot.RunItems?.Where(IsVisible).ToArray());
+        }
+
         private static void SyncWidgetState()
+            => SyncWidgetState(allowEmptyActivityGrace: true);
+
+        private static void SyncWidgetState(bool allowEmptyActivityGrace)
         {
             if (IsFloatingSurface)
             {
-                SyncFloatingState();
+                SyncFloatingState(allowEmptyActivityGrace);
                 return;
             }
 
             foreach (var widget in Widgets.Values.ToArray())
-                SyncWidgetState(widget);
+                SyncWidgetState(widget, allowEmptyActivityGrace);
         }
 
-        private static void SyncWidgetState(TaskBarWidget widget)
+        private static void SyncWidgetState(TaskBarWidget widget, bool allowEmptyActivityGrace = true)
         {
             if (!widget.IsAlive)
                 return;
@@ -996,7 +1062,8 @@ namespace TaskbarQuota.Taskbar
 
             // A non-empty source filtered to empty by the selected-screen policy is intentional and must
             // hide immediately. Reserve the empty grace period for genuinely empty scanner snapshots.
-            widget.SetActivitySnapshot(activity, allowEmptyGrace: sourceActivity.Primary is null);
+            widget.SetActivitySnapshot(activity,
+                allowEmptyGrace: allowEmptyActivityGrace && sourceActivity.Primary is null);
             // Keep outgoing tiles bound until the host fade completes. Clearing them first makes the
             // animation run over an empty window and turns a cross-screen handoff into a visible blink.
             if (providers.Count == 0)
@@ -1367,10 +1434,11 @@ namespace TaskbarQuota.Taskbar
                 if (_clickThroughMenuItem is not null)
                     _clickThroughMenuItem.Checked = WidgetSettingsService.FloatingClickThrough;
                 ConfigureActivityTimer();
+                // A policy change must clear activity held by a pending empty-scan grace period.
                 if (WidgetSettingsService.CurrentSurface != _activeSurface)
-                    ApplySurfaceFromSettings();
+                    ApplySurfaceFromSettings(allowEmptyActivityGrace: false);
                 else
-                    SyncWidgetState();
+                    SyncWidgetState(allowEmptyActivityGrace: false);
             });
         }
 
