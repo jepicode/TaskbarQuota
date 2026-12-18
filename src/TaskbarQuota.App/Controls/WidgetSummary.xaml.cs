@@ -26,6 +26,7 @@ namespace TaskbarQuota.Controls
         private const int MinLabelColumnWidth = 0;
         private const int MinResetColumnWidth = 0;
         private const int ValueColumnWidth = 34;
+        private const int ValueColumnWidthPercentagesOnly = 24;
         private const int WidgetFontSize = 11;
         private const int BarHeight = 6;
         private const int SingleRowBarHeight = 8;
@@ -34,13 +35,19 @@ namespace TaskbarQuota.Controls
         private const int BarColumnWidthBarsOnly = 54;
         private const int BarColumnWidthBarsAndPercentages = 46;
         private const int IconHostSizeBars = 30;
+        private const int IconHostSizeBarsCompact = 24;
         private const int IconHostSizePercentagesOnly = 26;
+        private const int IconHostSizePercentagesOnlyCompact = 22;
+        private const double IconGlyphSize = 20;
+        private const double HostBadgeSizeNormal = 13;
+        private const double HostBadgeSizeCompact = 12;
         private const double RowLabelGlyphSize = 12;
         private const double RowLabelGlyphReserve = 18;
         private const double GlyphViewportSize = 100;
         private const double NormalizedGlyphExtent = 88;
         private const double StaleOpacity = 0.55;
         private const int PanelColumnSpacing = 5;
+        private const int PanelColumnSpacingCompact = 3;
         private const int SlideMilliseconds = 300;
         // Slack the width math reserves on top of the measured columns, so a rounding difference between
         // the analytic total and what the Grid actually arranges can never clip the last column.
@@ -152,15 +159,19 @@ namespace TaskbarQuota.Controls
         public int MeasureDesiredWidth()
             => CompactPresentation
                 ? MeasureCompactWidth(_lastCompactValue ?? "--")
-                : CalculateDesiredWidth(CurrentRows(),
-                    _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current);
+                : CalculateDesiredWidth(
+                    CurrentRows(),
+                    _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current,
+                    WidgetSettingsService.CurrentDensity);
 
         internal int MeasureDesiredWidth(bool hideCodexResetCredits)
             => CompactPresentation
                 ? MeasureCompactWidth(_lastCompactValue ?? "--")
                 : hideCodexResetCredits == HideCodexResetCredits ? DesiredLogicalWidth
-                    : _alternateResetWidth ??= CalculateDesiredWidth(CurrentRows(hideCodexResetCredits),
-                        _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current);
+                    : _alternateResetWidth ??= CalculateDesiredWidth(
+                        CurrentRows(hideCodexResetCredits),
+                        _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current,
+                        WidgetSettingsService.CurrentDensity);
 
         internal void SetHideCodexResetCredits(bool hide)
         {
@@ -228,7 +239,7 @@ namespace TaskbarQuota.Controls
             foreach (var row in _renderedRows)
             {
                 row.Track.Background = track;
-                var rowFg = row.Source.ForegroundBrush ?? Foreground;
+                var rowFg = Foreground;
                 row.Value.Foreground = rowFg;
                 if (row.Label is TextBlock labelBlock)
                     labelBlock.Foreground = rowFg;
@@ -346,7 +357,8 @@ namespace TaskbarQuota.Controls
                 RenderRows();
                 AnimateRender(isFirstReveal, providerSwitch: providerChanged);
                 var sourceText = result.Source.IsKnown ? $" {result.Source.ShortViaText}" : "";
-                ToolTipService.SetToolTip(this, $"{widgetName}{sourceText}: {result.Error ?? "Unavailable"}");
+                ToolTipService.SetToolTip(this, $"{widgetName}{sourceText}: {result.Error ?? "Unavailable"}" +
+                    WidgetUsageHistoryTooltipLine(result.History));
                 return;
             }
 
@@ -366,7 +378,7 @@ namespace TaskbarQuota.Controls
                 ApplyAntigravityDisplay(result, usage, providerChanged);
                 return;
             }
-            if (result.Id is ProviderId.Copilot or ProviderId.Grok or ProviderId.Zai && usage.Cost is { Label: "Credits" } credits)
+            if (result.Id is ProviderId.Copilot or ProviderId.Grok && usage.Cost is { Label: "Credits" } credits)
             {
                 ApplyCreditsDisplay(result, usage, credits, providerChanged);
                 return;
@@ -386,6 +398,8 @@ namespace TaskbarQuota.Controls
             var tooltipLines = _rows.Select(FormatTooltipLine);
             var plan = FormatPlanLabel(result.Id, widgetName, usage.LoginMethod);
             var costTooltip = WidgetCostTooltipLine(result.Id, usage.Cost);
+            if (result.Id == ProviderId.Zai && usage.Pricing is { } pricing)
+                costTooltip += $"\n{pricing.Display}";
             var historyTooltip = WidgetUsageHistoryTooltipLine(usage.UsageHistory);
             var resetCreditsTooltip = WidgetResetCreditsTooltipLine(usage.ResetCredits);
             var staleTooltip = StaleTooltipLine(result);
@@ -631,8 +645,6 @@ namespace TaskbarQuota.Controls
                         HasBar: false));
                 }
 
-                if (result.Id == ProviderId.Zai && usage.Pricing is { } pricing)
-                    rows.Insert(0, new WidgetUsageRow(pricing.Period, 0, pricing.MultiplierText, HasBar: false, ForegroundBrush: PricingBrush(pricing)));
                 if (WidgetSettingsService.IsRowVisible(result.Id, WidgetSettingsService.RowExtra))
                 {
                     rows.AddRange(usage.ExtraRateWindows.Select(w => WindowRow(w.Title, w.Window)));
@@ -661,6 +673,11 @@ namespace TaskbarQuota.Controls
             => rows.Exists(row => row.IsCodexResetCredit)
                 ? rows.FindAll(row => !row.IsCodexResetCredit)
                 : null;
+
+        internal static IReadOnlyList<(string Label, bool HasGlyph)> BuildRowSummaryForTesting(
+            UsageResult result,
+            UsageSnapshot usage)
+            => BuildRows(result, usage).Select(row => (row.Label, row.GlyphData is not null)).ToList();
 
         internal static IReadOnlyList<string> BuildRowLabelsForTesting(UsageResult result, UsageSnapshot usage,
             bool hideCodexResetCredits = false)
@@ -700,7 +717,8 @@ namespace TaskbarQuota.Controls
                 GlyphData: glyphData,
                 Pace: pace,
                 PaceTip: paceTip,
-                PaceTickPercent: paceTick);
+                PaceTickPercent: paceTick,
+                WindowMinutes: window.WindowMinutes);
         }
 
         private static string WindowDisplayValue(RateWindow window)
@@ -746,28 +764,34 @@ namespace TaskbarQuota.Controls
         private static List<WidgetUsageRow> BuildAntigravityRows(UsageSnapshot usage)
         {
             var rows = new List<WidgetUsageRow>();
-            // Icon already conveys the model family (Gemini vs Non-Gemini), so the widget row only needs the window.
-            if (WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowPrimary))
-            {
-                rows.Add(WindowRow("Weekly", usage.Primary, ProviderGlyphs.Gemini));
-            }
+            bool hasNonGeminiRows =
+                (usage.Secondary != null && WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowSecondary))
+                || (usage.Monthly != null && WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowMonthly));
+            // Only prefix Gemini rows with the Gemini glyph when Non-Gemini rows are also displayed.
+            string? geminiGlyph = hasNonGeminiRows ? ProviderGlyphs.Gemini : null;
+
+            // Keep short-window (5h) above Weekly to match Codex and Gemini taskbar ordering.
             if (usage.ModelSpecific != null && WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowModelSpecific))
             {
-                rows.Add(WindowRow("5h", usage.ModelSpecific, ProviderGlyphs.Gemini));
+                rows.Add(WindowRow("5h", usage.ModelSpecific, geminiGlyph));
             }
-            if (usage.Secondary != null && WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowSecondary))
+            if (usage.HasPrimaryWindow && WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowPrimary))
             {
-                rows.Add(WindowRow("Weekly", usage.Secondary, ProviderGlyphs.GeminiBarred));
+                rows.Add(WindowRow("Weekly", usage.Primary, geminiGlyph));
             }
             if (usage.Monthly != null && WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowMonthly))
             {
                 rows.Add(WindowRow("5h", usage.Monthly, ProviderGlyphs.GeminiBarred));
             }
+            if (usage.Secondary != null && WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowSecondary))
+            {
+                rows.Add(WindowRow("Weekly", usage.Secondary, ProviderGlyphs.GeminiBarred));
+            }
             if (WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowExtra))
             {
-                foreach (var extra in usage.ExtraRateWindows.Where(AntigravityProvider.IsSummaryExtraWindow))
+                foreach (var extra in usage.ExtraRateWindows)
                 {
-                    rows.Add(WindowRow(extra.Title, extra.Window, ProviderGlyphs.Gemini));
+                    rows.Add(WindowRow(extra.Title, extra.Window, geminiGlyph));
                 }
             }
             return rows;
@@ -799,7 +823,9 @@ namespace TaskbarQuota.Controls
             // Skip the primary bar when the provider reported no session window (Codex org/Business):
             // otherwise the widget shows a bogus "Session 0%". Honor the window's Label override so
             // Claude Enterprise reads "Spend limit" instead of "Session".
-            if (usage.HasPrimaryWindow && WidgetSettingsService.IsRowVisible(result.Id, WidgetSettingsService.RowPrimary))
+            bool hasSession = usage.HasPrimaryWindow
+                || (result.Id == ProviderId.Zai && usage.Cost is { Label: "Credits" });
+            if (hasSession && WidgetSettingsService.IsRowVisible(result.Id, WidgetSettingsService.RowPrimary))
             {
                 var primaryLabel = usage.Primary.Label ?? result.Provider?.SessionLabel ?? "Usage";
                 if (!usage.Primary.IsIncluded)
@@ -821,7 +847,8 @@ namespace TaskbarQuota.Controls
                         usage.Primary.ResetDescription,
                         Pace: primaryPace,
                         PaceTip: primaryPaceTip,
-                        PaceTickPercent: primaryPaceTick));
+                        PaceTickPercent: primaryPaceTick,
+                        WindowMinutes: usage.Primary.WindowMinutes));
                 }
             }
             if (usage.Secondary != null && WidgetSettingsService.IsRowVisible(result.Id, WidgetSettingsService.RowSecondary))
@@ -930,10 +957,6 @@ namespace TaskbarQuota.Controls
 
             var widgetName = WidgetDisplayName(result.DisplayName);
             var rows = new List<WidgetUsageRow>();
-            if (result.Id == ProviderId.Zai && usage.Pricing is { } pricing)
-            {
-                rows.Add(new WidgetUsageRow(pricing.Period, 0, pricing.MultiplierText, HasBar: false, ForegroundBrush: PricingBrush(pricing)));
-            }
             if (WidgetSettingsService.IsRowVisible(result.Id, WidgetSettingsService.RowCredits))
             {
                 rows.Add(new WidgetUsageRow(
@@ -1094,22 +1117,40 @@ namespace TaskbarQuota.Controls
             // Header and body are built separately because `cond ? a : b + c` binds the concatenation to
             // the false branch only — inlining these dropped the whole body whenever plan was empty.
             var header = string.IsNullOrEmpty(plan) ? $"{title}\n" : $"{title} · {plan}\n";
-            var body =
-                $"Gemini: {WindowDisplayValue(usage.Primary)}" +
-                (usage.Primary.IsIncluded && usage.Primary.ResetDescription is { } r1 ? $" (resets {r1})" : "") + "\n" +
-                $"Non-Gemini: {(usage.Secondary is { } secondary ? WindowDisplayValue(secondary) : "Not included")}" +
-                (usage.Secondary is { IsIncluded: true, ResetDescription: { } r2 } ? $" (resets {r2})" : "");
-            if (WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowExtra))
-            {
-                foreach (var extra in usage.ExtraRateWindows.Where(AntigravityProvider.IsSummaryExtraWindow))
-                {
-                    body += $"\n{extra.Title}: {WindowDisplayValue(extra.Window)}" +
-                        (extra.Window.IsIncluded && extra.Window.ResetDescription is { } rx ? $" (resets {rx})" : "");
-                }
-            }
+            var body = BuildAntigravityQuotaTooltip(usage,
+                WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowExtra));
             ToolTipService.SetToolTip(
                 this,
                 header + body + WidgetUsageHistoryTooltipLine(usage.UsageHistory) + StaleTooltipLine(result));
+        }
+
+        internal static string BuildAntigravityTooltipBody(UsageSnapshot usage)
+            => BuildAntigravityQuotaTooltip(
+                usage,
+                WidgetSettingsService.IsRowVisible(ProviderId.Antigravity, WidgetSettingsService.RowExtra));
+
+        internal static string BuildAntigravityQuotaTooltip(UsageSnapshot usage, bool showExtras)
+        {
+            var lines = new List<string>();
+            if (usage.ModelSpecific is { } model)
+                lines.Add(FormatWindow("Gemini 5h", model));
+            if (usage.HasPrimaryWindow)
+                lines.Add(FormatWindow("Gemini Weekly", usage.Primary));
+            if (usage.Monthly is { } monthly)
+                lines.Add(FormatWindow("Non-Gemini 5h", monthly));
+            if (usage.Secondary is { } secondary)
+                lines.Add(FormatWindow("Non-Gemini Weekly", secondary));
+            if (showExtras)
+            {
+                foreach (var extra in usage.ExtraRateWindows)
+                    lines.Add(FormatWindow(extra.Title, extra.Window));
+            }
+
+            return string.Join("\n", lines);
+
+            static string FormatWindow(string title, RateWindow window)
+                => $"{title}: {WindowDisplayValue(window)}" +
+                   (window.IsIncluded && window.ResetDescription is { } reset ? $" (resets {reset})" : "");
         }
 
         private void OnWidgetSettingsChanged(object? sender, EventArgs e)
@@ -1484,9 +1525,10 @@ namespace TaskbarQuota.Controls
 
             _alternateResetWidth = null;
             var mode = _forcePercentagesOnly ? WidgetDisplayMode.PercentagesOnly : WidgetSettingsService.Current;
+            var density = WidgetSettingsService.CurrentDensity;
 
             ClearDynamicContent();
-            ConfigureStaticColumns(mode);
+            ConfigureStaticColumns(mode, density);
 
             var rows = CurrentRows();
             bool showBars = mode is WidgetDisplayMode.BarsOnly or WidgetDisplayMode.BarsAndPercentages;
@@ -1495,21 +1537,34 @@ namespace TaskbarQuota.Controls
                 ? BarWidthBarsAndPercentages
                 : BarWidthBarsOnly;
 
-            for (int i = 0; i < rows.Count; i++)
+            int groups = (rows.Count + MaxRowsPerGroup - 1) / MaxRowsPerGroup;
+            for (int group = 0; group < groups; group++)
             {
-                int group = i / MaxRowsPerGroup;
-                int row = i % MaxRowsPerGroup;
                 int groupStart = group * MaxRowsPerGroup;
                 int groupCount = Math.Min(MaxRowsPerGroup, rows.Count - groupStart);
                 bool isSingleRowGroup = rows.Count == 1 && groupCount == 1;
-                var layout = CalculateLayoutMetrics(rows, mode, group);
-                int firstColumn = EnsureGroupColumns(mode, group, layout);
-                AddRow(rows[i], mode, isSingleRowGroup ? 0 : row, firstColumn, showBars, showPercentages, barWidth, isSingleRowGroup);
+                var layout = CalculateLayoutMetrics(rows, mode, density, group);
+                int firstColumn = AppendGroupColumns(mode, density, layout);
+                for (int r = 0; r < groupCount; r++)
+                {
+                    AddRow(
+                        rows[groupStart + r],
+                        mode,
+                        density,
+                        isSingleRowGroup ? 0 : r,
+                        firstColumn,
+                        layout.IncludeLabelColumn,
+                        layout.IncludeResetColumn,
+                        showBars,
+                        showPercentages,
+                        barWidth,
+                        isSingleRowGroup);
+                }
             }
 
             ApplyTaskbarForeground();
             SetBars();
-            DesiredLogicalWidth = CalculateDesiredWidth(rows, mode);
+            DesiredLogicalWidth = CalculateDesiredWidth(rows, mode, density);
             DesiredHostWidthChanged?.Invoke(DesiredLogicalWidth);
         }
 
@@ -1526,49 +1581,81 @@ namespace TaskbarQuota.Controls
                 Panel.ColumnDefinitions.RemoveAt(1);
         }
 
-        private void ConfigureStaticColumns(WidgetDisplayMode mode)
+        private static bool IsCompactDensity(WidgetDensityMode density)
+            => density is WidgetDensityMode.Compact or WidgetDensityMode.UltraCompact;
+
+        private static int ColumnSpacingFor(WidgetDensityMode density)
+            => IsCompactDensity(density) ? PanelColumnSpacingCompact : PanelColumnSpacing;
+
+        private static Thickness RootPaddingFor(WidgetDensityMode density)
+            => IsCompactDensity(density) ? new Thickness(2, 3, 2, 3) : new Thickness(4, 3, 4, 3);
+
+        private static int IconHostSizeFor(WidgetDisplayMode mode, WidgetDensityMode density)
+            => (mode == WidgetDisplayMode.PercentagesOnly, IsCompactDensity(density)) switch
+            {
+                (true, true) => IconHostSizePercentagesOnlyCompact,
+                (true, false) => IconHostSizePercentagesOnly,
+                (false, true) => IconHostSizeBarsCompact,
+                (false, false) => IconHostSizeBars,
+            };
+
+        private void ConfigureStaticColumns(WidgetDisplayMode mode, WidgetDensityMode density)
         {
-            Panel.ColumnSpacing = PanelColumnSpacing;
-            int iconSize = mode == WidgetDisplayMode.PercentagesOnly ? IconHostSizePercentagesOnly : IconHostSizeBars;
+            bool compact = IsCompactDensity(density);
+            Root.Padding = RootPaddingFor(density);
+            Panel.ColumnSpacing = ColumnSpacingFor(density);
+            int iconSize = IconHostSizeFor(mode, density);
+            double hostBadgeSize = compact ? HostBadgeSizeCompact : HostBadgeSizeNormal;
             IconColumn.Width = new GridLength(iconSize);
             BadgeHost.Width = iconSize;
             BadgeHost.Height = iconSize;
+            BadgeGlyphBox.Width = IconGlyphSize;
+            BadgeGlyphBox.Height = IconGlyphSize;
+            HostBadgeBox.Width = hostBadgeSize;
+            HostBadgeBox.Height = hostBadgeSize;
+            HostBadgeBox.CornerRadius = new CornerRadius(hostBadgeSize / 2.0);
             Grid.SetColumn(BadgeHost, 0);
         }
 
-        private int EnsureGroupColumns(WidgetDisplayMode mode, int group, WidgetLayoutMetrics layout)
+        private int AppendGroupColumns(WidgetDisplayMode mode, WidgetDensityMode density, WidgetLayoutMetrics layout)
         {
-            int columnsPerGroup = mode switch
+            int firstColumn = Panel.ColumnDefinitions.Count;
+            switch (mode)
             {
-                WidgetDisplayMode.PercentagesOnly => 3,
-                WidgetDisplayMode.BarsAndPercentages => 4,
-                _ => 3,
-            };
-
-            while (Panel.ColumnDefinitions.Count < 1 + ((group + 1) * columnsPerGroup))
-            {
-                switch (mode)
-                {
-                    case WidgetDisplayMode.PercentagesOnly:
+                case WidgetDisplayMode.PercentagesOnly:
+                    if (layout.IncludeLabelColumn)
                         Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.LabelWidth) });
-                        Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ResetWidth) });
+                    if (IsCompactDensity(density))
+                    {
                         Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ValueWidth) });
-                        break;
-                    case WidgetDisplayMode.BarsAndPercentages:
-                        Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.LabelWidth) });
-                        Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ResetWidth) });
-                        Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.BarColumnWidth) });
+                        if (layout.IncludeResetColumn)
+                            Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ResetWidth) });
+                    }
+                    else
+                    {
+                        if (layout.IncludeResetColumn)
+                            Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ResetWidth) });
                         Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ValueWidth) });
-                        break;
-                    default:
+                    }
+                    break;
+                case WidgetDisplayMode.BarsAndPercentages:
+                    if (layout.IncludeLabelColumn)
                         Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.LabelWidth) });
+                    if (layout.IncludeResetColumn)
                         Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ResetWidth) });
-                        Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.BarColumnWidth) });
-                        break;
-                }
+                    Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.BarColumnWidth) });
+                    Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ValueWidth) });
+                    break;
+                default:
+                    if (layout.IncludeLabelColumn)
+                        Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.LabelWidth) });
+                    if (layout.IncludeResetColumn)
+                        Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.ResetWidth) });
+                    Panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.BarColumnWidth) });
+                    break;
             }
 
-            return 1 + (group * columnsPerGroup);
+            return firstColumn;
         }
 
         /// <summary>The rows this tile draws — everything the user enabled, or the placeholder until the
@@ -1581,50 +1668,63 @@ namespace TaskbarQuota.Controls
                 : _rows.Count > 0 ? _rows : PlaceholderRows;
 
         /// <summary>
-        /// Total width of the tile for a given row set: the icon column, then per two-row group a label,
-        /// reset and bar/value column, plus inter-column spacing and the root padding. Mirrors exactly what
-        /// <see cref="ConfigureStaticColumns"/> and <see cref="EnsureGroupColumns"/> build, so a measured
+        /// Total width of the tile for a given row set: the icon column, then per two-row group its active
+        /// label/reset/bar/value columns, plus inter-column spacing and root padding. Mirrors exactly what
+        /// <see cref="ConfigureStaticColumns"/> and <see cref="AppendGroupColumns"/> build, so a measured
         /// candidate and the rendered result can never disagree.
-        ///
-        /// Root.Padding is read from the live element rather than mirrored as a constant: the analytic
-        /// width and the XAML have to agree exactly or a column is clipped, and a constant only agrees
-        /// until someone edits the XAML.
         /// </summary>
-        private int CalculateDesiredWidth(IReadOnlyList<WidgetUsageRow> rows, WidgetDisplayMode mode)
+        private int CalculateDesiredWidth(
+            IReadOnlyList<WidgetUsageRow> rows,
+            WidgetDisplayMode mode,
+            WidgetDensityMode density)
         {
-            int columnsPerGroup = mode switch
-            {
-                WidgetDisplayMode.PercentagesOnly => 3,
-                WidgetDisplayMode.BarsAndPercentages => 4,
-                _ => 3,
-            };
-
-            double total = mode == WidgetDisplayMode.PercentagesOnly ? IconHostSizePercentagesOnly : IconHostSizeBars;
+            double total = IconHostSizeFor(mode, density);
             int columnCount = 1;
             int groups = (rows.Count + MaxRowsPerGroup - 1) / MaxRowsPerGroup;
 
             for (int group = 0; group < groups; group++)
             {
-                var layout = CalculateLayoutMetrics(rows, mode, group);
-                total += layout.LabelWidth + layout.ResetWidth;
-                total += mode switch
+                var layout = CalculateLayoutMetrics(rows, mode, density, group);
+                if (layout.IncludeLabelColumn)
                 {
-                    WidgetDisplayMode.PercentagesOnly => layout.ValueWidth,
-                    WidgetDisplayMode.BarsAndPercentages => layout.BarColumnWidth + layout.ValueWidth,
-                    _ => layout.BarColumnWidth,
-                };
-                columnCount += columnsPerGroup;
+                    total += layout.LabelWidth;
+                    columnCount++;
+                }
+                if (layout.IncludeResetColumn)
+                {
+                    total += layout.ResetWidth;
+                    columnCount++;
+                }
+
+                switch (mode)
+                {
+                    case WidgetDisplayMode.PercentagesOnly:
+                        total += layout.ValueWidth;
+                        columnCount++;
+                        break;
+                    case WidgetDisplayMode.BarsAndPercentages:
+                        total += layout.BarColumnWidth + layout.ValueWidth;
+                        columnCount += 2;
+                        break;
+                    default:
+                        total += layout.BarColumnWidth;
+                        columnCount++;
+                        break;
+                }
             }
 
-            double padding = Root.Padding.Left + Root.Padding.Right + WidthSlack;
-            return (int)Math.Ceiling(total + (Math.Max(0, columnCount - 1) * PanelColumnSpacing) + padding);
+            var rootPadding = RootPaddingFor(density);
+            double padding = rootPadding.Left + rootPadding.Right + WidthSlack;
+            return (int)Math.Ceiling(total + (Math.Max(0, columnCount - 1) * ColumnSpacingFor(density)) + padding);
         }
 
         private static WidgetLayoutMetrics CalculateLayoutMetrics(
             IReadOnlyList<WidgetUsageRow> rows,
             WidgetDisplayMode mode,
+            WidgetDensityMode density,
             int group)
         {
+            bool compact = IsCompactDensity(density);
             int start = group * MaxRowsPerGroup;
             int count = Math.Min(MaxRowsPerGroup, rows.Count - start);
             // Single-row groups (e.g. the Grok/Copilot credits meter) render one point larger, so
@@ -1633,13 +1733,20 @@ namespace TaskbarQuota.Controls
             int labelFont = isSingleRowGroup ? WidgetFontSize + 1 : WidgetFontSize;
             double widestLabel = 0;
             double widestReset = 0;
+            bool anyLabelOrGlyph = false;
             for (int i = 0; i < count; i++)
             {
                 var row = rows[start + i];
-                double iconWidth = row.GlyphData != null ? RowLabelGlyphReserve : 0;
-                widestLabel = Math.Max(widestLabel, MeasureTextWidth(BaseLabelText(row, mode), labelFont) + iconWidth);
-                if (!string.IsNullOrWhiteSpace(row.ResetDescription))
-                    widestReset = Math.Max(widestReset, MeasureTextWidth($"({CompactResetDescription(row.ResetDescription)})", labelFont));
+                var labelText = BaseLabelText(row, mode, density);
+                bool hasText = !string.IsNullOrEmpty(labelText);
+                bool hasGlyph = row.GlyphData != null;
+                anyLabelOrGlyph |= hasText || hasGlyph;
+                double iconWidth = hasGlyph ? (hasText ? RowLabelGlyphReserve : RowLabelGlyphSize) : 0;
+                double textWidth = hasText ? MeasureTextWidth(labelText, labelFont) : 0;
+                widestLabel = Math.Max(widestLabel, textWidth + iconWidth);
+                var resetText = FormatResetText(row, density);
+                if (!string.IsNullOrEmpty(resetText))
+                    widestReset = Math.Max(widestReset, MeasureTextWidth(resetText, labelFont));
             }
 
             double widestValue = 0;
@@ -1661,9 +1768,14 @@ namespace TaskbarQuota.Controls
             for (int i = 0; i < count; i++)
                 groupHasBar |= rows[start + i].HasBar;
 
-            double valueWidth = groupHasBar || mode == WidgetDisplayMode.PercentagesOnly
-                ? Math.Max(ValueColumnWidth, widestValue + 4)
-                : widestValue + 4;
+            bool includeLabelColumn = density != WidgetDensityMode.UltraCompact || anyLabelOrGlyph;
+            bool includeResetColumn = !compact || widestReset > 0;
+
+            double valueWidth = mode == WidgetDisplayMode.PercentagesOnly && compact
+                ? Math.Max(ValueColumnWidthPercentagesOnly, widestValue + 2)
+                : groupHasBar || mode == WidgetDisplayMode.PercentagesOnly
+                    ? Math.Max(ValueColumnWidth, widestValue + 4)
+                    : widestValue + 4;
             double barWidth = mode switch
             {
                 WidgetDisplayMode.BarsAndPercentages => groupHasBar ? BarColumnWidthBarsAndPercentages : 0,
@@ -1671,51 +1783,76 @@ namespace TaskbarQuota.Controls
                 _ => 0,
             };
 
+            double labelPad = compact ? 2 : 3;
             return new WidgetLayoutMetrics(
-                Math.Max(MinLabelColumnWidth, widestLabel + 3),
-                widestReset == 0 ? MinResetColumnWidth : widestReset + 2,
+                includeLabelColumn ? Math.Max(MinLabelColumnWidth, widestLabel + labelPad) : 0,
+                includeResetColumn ? (widestReset == 0 ? MinResetColumnWidth : widestReset + 2) : 0,
                 valueWidth,
-                barWidth);
+                barWidth,
+                includeLabelColumn,
+                includeResetColumn);
         }
 
         private void AddRow(
             WidgetUsageRow usageRow,
             WidgetDisplayMode mode,
+            WidgetDensityMode density,
             int row,
             int firstColumn,
+            bool includeLabelColumn,
+            bool includeResetColumn,
             bool showBars,
             bool showPercentages,
             double barWidth,
             bool isSingleRowGroup)
         {
+            bool compact = IsCompactDensity(density);
             int rowSpan = isSingleRowGroup ? MaxRowsPerGroup : 1;
             int textSize = isSingleRowGroup ? WidgetFontSize + 1 : WidgetFontSize;
             bool compactTextOnlyValue = !usageRow.HasBar && mode != WidgetDisplayMode.PercentagesOnly;
+            var valueAlignment = mode == WidgetDisplayMode.PercentagesOnly && compact
+                ? TextAlignment.Right
+                : compactTextOnlyValue ? TextAlignment.Left : TextAlignment.Center;
             var value = CreateText(
                 usageRow.Value,
-                0.86,
-                compactTextOnlyValue ? TextAlignment.Left : TextAlignment.Center,
+                mode == WidgetDisplayMode.PercentagesOnly && compact ? 0.95 : 0.86,
+                valueAlignment,
                 textSize);
-            value.Foreground = usageRow.ForegroundBrush ?? Foreground;
-            var reset = CreateResetText(usageRow, textSize);
+            value.Foreground = Foreground;
+            TextBlock? reset = includeResetColumn ? CreateResetText(usageRow, mode, density, textSize) : null;
 
-            FrameworkElement label;
-            if (usageRow.GlyphData != null)
+            FrameworkElement? label = null;
+            if (includeLabelColumn)
             {
-                var icon = CreateNormalizedGlyph(usageRow.GlyphData, RowLabelGlyphSize, Foreground, new Thickness(0, 0, 4, 0));
-                var labelText = CreateLabelText(usageRow, mode, textSize);
-                var sp = new StackPanel
+                var labelString = BaseLabelText(usageRow, mode, density);
+                if (usageRow.GlyphData != null)
                 {
-                    Orientation = Orientation.Horizontal,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Children = { icon, labelText },
-                };
-                label = sp;
-            }
-            else
-            {
-                label = CreateLabelText(usageRow, mode, textSize);
+                    bool hasText = !string.IsNullOrEmpty(labelString);
+                    var icon = CreateNormalizedGlyph(
+                        usageRow.GlyphData,
+                        RowLabelGlyphSize,
+                        Foreground,
+                        hasText ? new Thickness(0, 0, 4, 0) : new Thickness(0));
+                    if (hasText)
+                    {
+                        var labelText = CreateLabelText(usageRow, mode, density, textSize);
+                        label = new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            HorizontalAlignment = HorizontalAlignment.Left,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Children = { icon, labelText },
+                        };
+                    }
+                    else
+                    {
+                        label = icon;
+                    }
+                }
+                else
+                {
+                    label = CreateLabelText(usageRow, mode, density, textSize);
+                }
             }
 
             var track = new Border { CornerRadius = new CornerRadius(2), Opacity = 0.28 };
@@ -1751,42 +1888,58 @@ namespace TaskbarQuota.Controls
                 });
             }
 
+            int col = firstColumn;
             switch (mode)
             {
                 case WidgetDisplayMode.PercentagesOnly:
-                    AddToPanel(label, row, firstColumn, rowSpan);
-                    AddToPanel(reset, row, firstColumn + 1, rowSpan);
-                    AddToPanel(value, row, firstColumn + 2, rowSpan);
+                    if (includeLabelColumn && label != null)
+                        AddToPanel(label, row, col++, rowSpan);
+                    if (compact)
+                    {
+                        AddToPanel(value, row, col++, rowSpan);
+                        if (includeResetColumn && reset != null)
+                            AddToPanel(reset, row, col++, rowSpan);
+                    }
+                    else
+                    {
+                        if (includeResetColumn && reset != null)
+                            AddToPanel(reset, row, col++, rowSpan);
+                        AddToPanel(value, row, col++, rowSpan);
+                    }
                     break;
 
                 case WidgetDisplayMode.BarsAndPercentages:
                     value.Visibility = showPercentages ? Visibility.Visible : Visibility.Collapsed;
-                    AddToPanel(label, row, firstColumn, rowSpan);
-                    AddToPanel(reset, row, firstColumn + 1, rowSpan);
+                    if (includeLabelColumn && label != null)
+                        AddToPanel(label, row, col++, rowSpan);
+                    if (includeResetColumn && reset != null)
+                        AddToPanel(reset, row, col++, rowSpan);
                     if (usageRow.HasBar)
                     {
                         barHost.Visibility = showBars ? Visibility.Visible : Visibility.Collapsed;
-                        AddToPanel(barHost, row, firstColumn + 2, rowSpan);
-                        AddToPanel(value, row, firstColumn + 3, rowSpan);
+                        AddToPanel(barHost, row, col++, rowSpan);
+                        AddToPanel(value, row, col++, rowSpan);
                     }
                     else
                     {
                         Grid.SetColumnSpan(value, 2);
-                        AddToPanel(value, row, firstColumn + 2, rowSpan);
+                        AddToPanel(value, row, col, rowSpan);
                     }
                     break;
 
                 default:
-                    AddToPanel(label, row, firstColumn, rowSpan);
-                    AddToPanel(reset, row, firstColumn + 1, rowSpan);
+                    if (includeLabelColumn && label != null)
+                        AddToPanel(label, row, col++, rowSpan);
+                    if (includeResetColumn && reset != null)
+                        AddToPanel(reset, row, col++, rowSpan);
                     if (usageRow.HasBar)
                     {
                         barHost.Visibility = showBars ? Visibility.Visible : Visibility.Collapsed;
-                        AddToPanel(barHost, row, firstColumn + 2, rowSpan);
+                        AddToPanel(barHost, row, col++, rowSpan);
                     }
                     else
                     {
-                        AddToPanel(value, row, firstColumn + 2, rowSpan);
+                        AddToPanel(value, row, col++, rowSpan);
                     }
                     break;
             }
@@ -1853,6 +2006,7 @@ namespace TaskbarQuota.Controls
             FontFamily = new FontFamily("Segoe UI Variable Text"),
             FontSize = fontSize,
             FontWeight = Microsoft.UI.Text.FontWeights.Normal,
+            TextLineBounds = TextLineBounds.Tight,
             Opacity = opacity,
             TextAlignment = alignment,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -1865,23 +2019,33 @@ namespace TaskbarQuota.Controls
             VerticalAlignment = VerticalAlignment.Center,
         };
 
-        private FrameworkElement CreateLabelText(WidgetUsageRow row, WidgetDisplayMode mode, int fontSize = WidgetFontSize)
+        private FrameworkElement CreateLabelText(
+            WidgetUsageRow row,
+            WidgetDisplayMode mode,
+            WidgetDensityMode density,
+            int fontSize = WidgetFontSize)
         {
-            var baseLabel = CreateText(BaseLabelText(row, mode), 0.78, TextAlignment.Left, fontSize);
+            var baseLabel = CreateText(BaseLabelText(row, mode, density), 0.78, TextAlignment.Left, fontSize);
             baseLabel.TextTrimming = TextTrimming.None;
             // Explicit brush: inheritance is unreliable once Application theme resources disagree
             // with the floating window's light/dark chrome.
-            baseLabel.Foreground = row.ForegroundBrush ?? Foreground;
+            baseLabel.Foreground = Foreground;
             return baseLabel;
         }
 
-        private TextBlock CreateResetText(WidgetUsageRow row, int fontSize = WidgetFontSize)
+        private TextBlock CreateResetText(
+            WidgetUsageRow row,
+            WidgetDisplayMode mode,
+            WidgetDensityMode density,
+            int fontSize = WidgetFontSize)
         {
-            if (string.IsNullOrWhiteSpace(row.ResetDescription))
+            var text = FormatResetText(row, density);
+            if (string.IsNullOrEmpty(text))
                 return CreateText("", 0.9, TextAlignment.Left, fontSize);
 
-            var reset = CreateText($"({CompactResetDescription(row.ResetDescription)})", 0.9, TextAlignment.Left, fontSize);
-            reset.Foreground = ResetBrush(row.ResetDescription);
+            double opacity = mode == WidgetDisplayMode.PercentagesOnly && IsCompactDensity(density) ? 0.85 : 0.9;
+            var reset = CreateText(text, opacity, TextAlignment.Left, fontSize);
+            reset.Foreground = ResetBrush(row.ResetDescription!);
             reset.TextTrimming = TextTrimming.None;
             return reset;
         }
@@ -1931,13 +2095,13 @@ namespace TaskbarQuota.Controls
         private static string Abbrev(string name)
             => string.IsNullOrEmpty(name) ? "?" : name.Substring(0, 1).ToUpperInvariant();
 
-        /// <summary>Names the age of a snapshot restored from the previous session; empty when live.</summary>
+        /// <summary>Names the age of restored or failure-fallback values, and why they aren't live; empty when live.</summary>
         private static string StaleTooltipLine(UsageResult result)
             => result.IsStale && result.Fetch is { } fetch
-                ? $"\nLast updated {fetch.FetchedAt.ToLocalTime():t} — refreshing…"
+                ? $"\nLast updated {(result.LastConfirmedAt ?? fetch.FetchedAt).ToLocalTime():t} — {result.StaleReason ?? "refreshing…"}"
                 : string.Empty;
 
-        private static string BuildRenderSignature(UsageResult result)
+        internal static string BuildRenderSignature(UsageResult result)
         {
             var parts = new List<string>
             {
@@ -1946,12 +2110,17 @@ namespace TaskbarQuota.Controls
                 result.Error ?? string.Empty,
                 result.IsPending ? "pending" : "settled",
                 result.IsStale ? "stale" : "live",
+                result.StaleReason ?? string.Empty,
+                result.IsStale ? result.LastConfirmedAt?.ToString("O", CultureInfo.InvariantCulture) ?? string.Empty : string.Empty,
                 result.Source.Kind.ToString(),
                 result.Source.DisplayName,
             };
 
             if (result.Fetch is not { } fetch)
+            {
+                parts.Add(WidgetUsageHistoryTooltipLine(result.History));
                 return string.Join("|", parts);
+            }
 
             var usage = fetch.Usage;
             parts.Add(fetch.SourceLabel);
@@ -1999,6 +2168,7 @@ namespace TaskbarQuota.Controls
             }
 
             parts.Add(window.UsedPercent.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+            parts.Add(window.WindowMinutes?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
             parts.Add(window.IsIncluded ? "included" : "not-included");
             parts.Add(window.ResetDescription ?? string.Empty);
         }
@@ -2030,8 +2200,58 @@ namespace TaskbarQuota.Controls
             return $"{row.Label}: {row.Value} - {reset}";
         }
 
-        private static string BaseLabelText(WidgetUsageRow row, WidgetDisplayMode mode)
-            => mode == WidgetDisplayMode.PercentagesOnly ? row.Label + ":" : row.Label;
+        internal static string BaseLabelText(
+            string label,
+            WidgetDisplayMode mode,
+            WidgetDensityMode density,
+            int? windowMinutes = null)
+        {
+            return density switch
+            {
+                WidgetDensityMode.Normal => mode == WidgetDisplayMode.PercentagesOnly ? label + ":" : label,
+                WidgetDensityMode.Compact => CompactWindowLabel(label, windowMinutes),
+                WidgetDensityMode.UltraCompact => label switch
+                {
+                    "Session" or "5-hour" or "5h" or "Weekly" => string.Empty,
+                    _ => label,
+                },
+                _ => label,
+            };
+        }
+
+        private static string CompactWindowLabel(string label, int? windowMinutes) => label switch
+        {
+            "5-hour" or "5h" => "5h",
+            "Weekly" => "7d",
+            "Session" => FormatWindowDurationLabel(windowMinutes) ?? "Session",
+            _ => label,
+        };
+
+        private static string? FormatWindowDurationLabel(int? windowMinutes)
+        {
+            if (windowMinutes is not > 0)
+                return null;
+            if (windowMinutes % 1440 == 0)
+                return $"{windowMinutes / 1440}d";
+            if (windowMinutes % 60 == 0)
+                return $"{windowMinutes / 60}h";
+            return null;
+        }
+
+        private static string BaseLabelText(WidgetUsageRow row, WidgetDisplayMode mode, WidgetDensityMode density)
+            => BaseLabelText(row.Label, mode, density, row.WindowMinutes);
+
+        internal static string FormatResetText(string? resetDescription, WidgetDensityMode density)
+        {
+            if (string.IsNullOrWhiteSpace(resetDescription))
+                return string.Empty;
+
+            var compact = CompactResetDescription(resetDescription);
+            return IsCompactDensity(density) ? compact : $"({compact})";
+        }
+
+        private static string FormatResetText(WidgetUsageRow row, WidgetDensityMode density)
+            => FormatResetText(row.ResetDescription, density);
 
         private static double MeasureTextWidth(string text, int fontSize = WidgetFontSize)
         {
@@ -2079,16 +2299,6 @@ namespace TaskbarQuota.Controls
                     ? Color.FromArgb(210, 28, 28, 28)
                     : Color.FromArgb(210, 255, 255, 255)),
             };
-        }
-
-        private static Brush? PricingBrush(UsagePricingSnapshot pricing)
-        {
-            if (pricing.Period != "PEAK")
-                return null;
-
-            return Application.Current?.Resources is { } res && res.TryGetValue("SystemFillColorCautionBrush", out var caution) && caution is Brush b
-                ? b
-                : new SolidColorBrush(Color.FromArgb(255, 255, 150, 20));
         }
 
         private static int? TryParseResetMinutes(string resetDescription)
@@ -2148,11 +2358,11 @@ namespace TaskbarQuota.Controls
             string? ResetDescription = null,
             bool HasBar = true,
             string? GlyphData = null,
-            Brush? ForegroundBrush = null,
             PaceSeverity? Pace = null,
             string? PaceTip = null,
             double? PaceTickPercent = null,
-            bool IsCodexResetCredit = false);
+            bool IsCodexResetCredit = false,
+            int? WindowMinutes = null);
 
         /// <summary>Pace verdict for a window. Forecast mode marks even pace on the track whenever it can be
         /// calculated; the detail text lives in the tooltip so the tile never grows.</summary>
@@ -2179,6 +2389,12 @@ namespace TaskbarQuota.Controls
             TextBlock Value,
             TextBlock? Reset = null);
 
-        private sealed record WidgetLayoutMetrics(double LabelWidth, double ResetWidth, double ValueWidth, double BarColumnWidth);
+        private sealed record WidgetLayoutMetrics(
+            double LabelWidth,
+            double ResetWidth,
+            double ValueWidth,
+            double BarColumnWidth,
+            bool IncludeLabelColumn,
+            bool IncludeResetColumn);
     }
 }

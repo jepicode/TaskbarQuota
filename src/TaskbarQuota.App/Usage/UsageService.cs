@@ -19,6 +19,7 @@ namespace TaskbarQuota.Usage
         private readonly Dictionary<ProviderId, CacheEntry> _cache = new();
         private readonly Dictionary<ProviderId, UsageResult> _lastSuccessfulLiveResults = new();
         private readonly object _lock = new();
+        private readonly SemaphoreSlim _antigravityFetchGate = new(1, 1);
         private readonly string? _snapshotDirectory;
         private readonly Action<UsageResult>? _fetchObserver;
         private long _nextObservationSequence;
@@ -61,7 +62,8 @@ namespace TaskbarQuota.Usage
             // instead of a placeholder while the first fetch runs (issue #21).
             if (_snapshotDirectory is { } directory)
                 foreach (var (id, result) in UsageSnapshotStore.Load(directory, Get))
-                    _lastSuccessfulLiveResults[id] = result;
+                    if (id != ProviderId.Antigravity)
+                        _lastSuccessfulLiveResults[id] = result;
         }
 
         public void Register(IUsageProvider provider) => _providers[provider.Id] = provider;
@@ -92,7 +94,22 @@ namespace TaskbarQuota.Usage
 
         // Callers include UI-thread timers, and the cache-hit path can parse session history for seconds.
         public Task<UsageResult> FetchAsync(ProviderId id, bool force = false, CancellationToken ct = default)
-            => Task.Run(() => FetchCoreAsync(id, force, ct), CancellationToken.None);
+            => Task.Run(() => id == ProviderId.Antigravity
+                ? FetchAntigravityAsync(force, ct)
+                : FetchCoreAsync(id, force, ct), CancellationToken.None);
+
+        private async Task<UsageResult> FetchAntigravityAsync(bool force, CancellationToken ct)
+        {
+            await _antigravityFetchGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                return await FetchCoreAsync(ProviderId.Antigravity, force, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _antigravityFetchGate.Release();
+            }
+        }
 
         private async Task<UsageResult> FetchCoreAsync(ProviderId id, bool force, CancellationToken ct)
         {
@@ -113,7 +130,7 @@ namespace TaskbarQuota.Usage
             try
             {
                 var fetch = await FetchProviderAsync(provider, ct).ConfigureAwait(false);
-                if (fetch.Usage.UsageHistory is null && UsageHistoryService.TryLoad(id, out var history))
+                if (fetch.Usage.UsageHistory is null && TryLoadLocalHistorySafe(id, out var history))
                     fetch.Usage.UsageHistory = history;
                 var observedAt = DateTimeOffset.Now;
                 var result = UsageResult.Success(id, provider, fetch)
@@ -145,10 +162,15 @@ namespace TaskbarQuota.Usage
             }
             catch (ProviderException pe)
             {
+                if (id == ProviderId.Antigravity)
+                    return StoreAntigravityFailure(provider, pe.Kind, pe.Message);
+
                 if (ShouldReuseLastSuccessfulResult(pe.Kind) && TryGetLastSuccessfulLiveResult(id, out var lastSuccess))
                 {
-                    var fallback = lastSuccess.AsFailureFallback(observationSequence, DateTimeOffset.Now);
+                    var fallback = lastSuccess.AsFailureFallback(
+                        observationSequence, DateTimeOffset.Now, pe.Message, pe.Kind == ProviderErrorKind.RateLimited);
                     Store(id, fallback, FetchCachePolicy.TtlForFailure(pe.Kind));
+                    UpdateLastSuccessfulLiveFallback(id, fallback);
                     return fallback;
                 }
 
@@ -169,6 +191,9 @@ namespace TaskbarQuota.Usage
             }
             catch (Exception ex)
             {
+                if (id == ProviderId.Antigravity)
+                    return StoreAntigravityFailure(provider, null, "Could not read Antigravity quota.");
+
                 if (TryCreateLocalHistoryResult(id, provider, out var localResult))
                 {
                     Store(id, localResult, FetchCachePolicy.TtlForFailure(null));
@@ -179,6 +204,15 @@ namespace TaskbarQuota.Usage
                 Store(id, result, FetchCachePolicy.TtlForFailure(null));
                 return result;
             }
+        }
+
+        private UsageResult StoreAntigravityFailure(
+            IUsageProvider provider, ProviderErrorKind? kind, string message)
+        {
+            var history = UsageHistoryService.TryLoad(provider.Id, out var localHistory) ? localHistory : null;
+            var result = UsageResult.QuotaUnavailable(provider, message, kind, history);
+            Store(provider.Id, result, FetchCachePolicy.TtlForFailure(kind));
+            return result;
         }
 
         private async Task<ProviderFetchResult> FetchProviderAsync(IUsageProvider provider, CancellationToken ct)
@@ -229,6 +263,9 @@ namespace TaskbarQuota.Usage
 
         private void StoreLastSuccessfulLiveResult(ProviderId id, UsageResult result)
         {
+            if (id == ProviderId.Antigravity)
+                return;
+
             Dictionary<ProviderId, UsageResult> toPersist;
             lock (_lock)
             {
@@ -286,6 +323,18 @@ namespace TaskbarQuota.Usage
                 }
             });
 
+        private void UpdateLastSuccessfulLiveFallback(ProviderId id, UsageResult fallback)
+        {
+            if (id == ProviderId.Antigravity)
+                return;
+
+            lock (_lock)
+            {
+                if (_lastSuccessfulLiveResults.ContainsKey(id))
+                    _lastSuccessfulLiveResults[id] = fallback;
+            }
+        }
+
         public bool TryGetLastSuccessfulLiveResult(ProviderId id, out UsageResult result)
         {
             lock (_lock)
@@ -303,7 +352,9 @@ namespace TaskbarQuota.Usage
 
         private bool TryGetValidEntry(ProviderId id, out CacheEntry entry)
         {
-            if (_cache.TryGetValue(id, out entry!) && entry.IsValid)
+            if (_cache.TryGetValue(id, out entry!) && entry.IsValid &&
+                (id != ProviderId.Antigravity || entry.Result.Fetch is not { } fetch ||
+                    !AntigravityProvider.HasExpiredQuota(fetch.Usage, DateTimeOffset.UtcNow)))
                 return true;
 
             entry = default;
@@ -367,12 +418,26 @@ namespace TaskbarQuota.Usage
             return true;
         }
 
+        private static bool TryLoadLocalHistorySafe(ProviderId id, out UsageHistory history)
+        {
+            try
+            {
+                return UsageHistoryService.TryLoad(id, out history);
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.Log.Warning(ex, $"[history] failed to load local history for {id}");
+                history = new UsageHistory();
+                return false;
+            }
+        }
+
         private static UsageResult AttachLocalHistory(ProviderId id, UsageResult result)
         {
             if (result.Fetch?.Usage is not { } usage)
                 return result;
 
-            if (usage.UsageHistory is null && UsageHistoryService.TryLoad(id, out var history))
+            if (usage.UsageHistory is null && TryLoadLocalHistorySafe(id, out var history))
             {
                 usage.UsageHistory = history;
             }
@@ -385,7 +450,7 @@ namespace TaskbarQuota.Usage
             IUsageProvider provider,
             out UsageResult result)
         {
-            if (!UsageHistoryService.TryLoad(id, out var history))
+            if (!TryLoadLocalHistorySafe(id, out var history))
             {
                 result = UsageResult.Failure(id, "No local usage history found.", provider);
                 return false;
@@ -550,6 +615,8 @@ namespace TaskbarQuota.Usage
         public ProviderFetchResult? Fetch { get; private init; }
         public string? Error { get; private init; }
         public ProviderErrorKind? ErrorKind { get; private init; }
+        private UsageHistory? LocalHistory { get; init; }
+        internal UsageHistory? History => Fetch?.Usage.UsageHistory ?? LocalHistory;
         public ProviderSource Source { get; private init; } = ProviderSource.Unknown;
         /// <summary>
         /// True for a placeholder created before any fetch has completed. Distinguishes "no data yet"
@@ -562,6 +629,14 @@ namespace TaskbarQuota.Usage
         /// no live fetch has confirmed yet. The widget renders these dimmed with an "as of" tooltip.
         /// </summary>
         public bool IsStale { get; private init; }
+        /// <summary>Why the last fetch failed when <see cref="IsStale"/> values are a failure fallback; null otherwise.</summary>
+        public string? StaleReason { get; private init; }
+        private string? PendingStaleReason { get; init; }
+        /// <summary>
+        /// When a live fetch last confirmed these values. Differs from FetchedAt (last change) and from a
+        /// failure fallback's ObservedAt (the failed attempt).
+        /// </summary>
+        public DateTimeOffset? LastConfirmedAt { get; private init; }
         internal UsageObservationOrigin ObservationOrigin { get; private init; }
         internal long ObservationSequence { get; private init; }
         internal DateTimeOffset? ObservedAt { get; private init; }
@@ -574,6 +649,14 @@ namespace TaskbarQuota.Usage
         public static UsageResult Failure(ProviderId id, string error, IUsageProvider? provider = null, ProviderErrorKind? kind = null)
             => new() { Id = id, Provider = provider, Error = error, ErrorKind = kind };
 
+        internal static UsageResult QuotaUnavailable(IUsageProvider provider, string error, ProviderErrorKind? kind,
+            UsageHistory? history)
+            => new()
+            {
+                Id = provider.Id, Provider = provider, Error = error, ErrorKind = kind,
+                LocalHistory = history,
+            };
+
         public static UsageResult Pending(ProviderId id, IUsageProvider provider, string message)
             => new() { Id = id, Provider = provider, Error = message, IsPending = true };
 
@@ -585,8 +668,12 @@ namespace TaskbarQuota.Usage
                 Fetch = Fetch,
                 Error = Error,
                 ErrorKind = ErrorKind,
+                LocalHistory = LocalHistory,
                 IsPending = IsPending,
                 IsStale = IsStale,
+                StaleReason = StaleReason,
+                PendingStaleReason = PendingStaleReason,
+                LastConfirmedAt = LastConfirmedAt,
                 ObservationOrigin = ObservationOrigin,
                 ObservationSequence = ObservationSequence,
                 ObservedAt = ObservedAt,
@@ -608,8 +695,21 @@ namespace TaskbarQuota.Usage
         internal UsageResult AsLiveObservation(long sequence, DateTimeOffset observedAt)
             => WithObservation(UsageObservationOrigin.Live, sequence, observedAt, isStale: false);
 
-        internal UsageResult AsMemoryCache()
-            => WithObservation(
+        internal UsageResult AsMemoryCache(DateTimeOffset? now = null)
+        {
+            bool isStale = IsStale;
+            string? staleReason = StaleReason;
+            if (!isStale && ObservationOrigin == UsageObservationOrigin.FailureFallback)
+            {
+                var confirmedAt = LastConfirmedAt ?? Fetch?.FetchedAt;
+                if (confirmedAt.HasValue && (now ?? DateTimeOffset.Now) - confirmedAt.Value >= FailureFallbackStaleAfter)
+                {
+                    isStale = true;
+                    staleReason = PendingStaleReason;
+                }
+            }
+
+            return WithObservation(
                 ObservationOrigin switch
                 {
                     UsageObservationOrigin.FailureFallback => UsageObservationOrigin.FailureFallback,
@@ -618,10 +718,23 @@ namespace TaskbarQuota.Usage
                 },
                 ObservationSequence,
                 ObservedAt,
-                IsStale);
+                isStale,
+                staleReason);
+        }
 
-        internal UsageResult AsFailureFallback(long sequence, DateTimeOffset observedAt)
-            => WithObservation(UsageObservationOrigin.FailureFallback, sequence, observedAt, isStale: false);
+        /// <summary>
+        /// Last good values kept after a failed fetch. Marked stale, so the widget dims them instead of passing
+        /// hours-old numbers off as live, once a rate limit makes the outage long or the values outlive
+        /// <see cref="FailureFallbackStaleAfter"/>; a single transient failure leaves them undimmed.
+        /// </summary>
+        internal UsageResult AsFailureFallback(long sequence, DateTimeOffset observedAt, string? reason = null, bool rateLimited = false)
+        {
+            var confirmedAt = LastConfirmedAt ?? Fetch?.FetchedAt ?? observedAt;
+            bool isStale = IsStale || rateLimited || observedAt - confirmedAt >= FailureFallbackStaleAfter;
+            return WithObservation(UsageObservationOrigin.FailureFallback, sequence, observedAt, isStale, reason);
+        }
+
+        internal static readonly TimeSpan FailureFallbackStaleAfter = TimeSpan.FromMinutes(3);
 
         private UsageResult WithStale(bool isStale)
             => WithObservation(ObservationOrigin, ObservationSequence, ObservedAt, isStale);
@@ -630,7 +743,8 @@ namespace TaskbarQuota.Usage
             UsageObservationOrigin origin,
             long sequence,
             DateTimeOffset? observedAt,
-            bool isStale)
+            bool isStale,
+            string? staleReason = null)
             => new()
             {
                 Id = Id,
@@ -638,8 +752,12 @@ namespace TaskbarQuota.Usage
                 Fetch = CurrentFetch(Fetch),
                 Error = Error,
                 ErrorKind = ErrorKind,
+                LocalHistory = LocalHistory,
                 IsPending = IsPending,
                 IsStale = isStale,
+                StaleReason = isStale ? staleReason ?? StaleReason ?? PendingStaleReason : null,
+                PendingStaleReason = origin == UsageObservationOrigin.FailureFallback ? staleReason ?? PendingStaleReason : null,
+                LastConfirmedAt = origin == UsageObservationOrigin.Live ? observedAt : LastConfirmedAt,
                 ObservationOrigin = origin,
                 ObservationSequence = sequence,
                 ObservedAt = observedAt,

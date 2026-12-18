@@ -135,19 +135,9 @@ namespace TaskbarQuota
         }
 
         /// <summary>
-        /// Maximum number of quota tile slots allocated by the widget. The activity island shares the
-        /// taskbar surface, but compact quota tiles use the same display cap.
-        /// </summary>
-        public const int MaxWidgetTiles = 4;
-
-        /// <summary>Effective quota-tile cap.</summary>
-        public static int MaxDisplayedWidgetTiles => MaxWidgetTiles;
-
-        /// <summary>
         /// Every provider the taskbar should consider rendering: visible and available PINNED
         /// providers first in the saved display order, followed by the active provider
-        /// when visible and not already present. This is an ordering-only candidate list; each routed display
-        /// applies its own effective tile cap before arranging the selected tiles in the saved display order.
+        /// when visible and not already present. The widget measures the available space for these tiles.
         /// Pins keep their slots even when the active provider changes (issue #88).
         /// With no active provider this returns only pinned providers; with neither an active nor pinned
         /// provider it is empty, so the taskbar stays clear until detection selects a provider.
@@ -181,7 +171,7 @@ namespace TaskbarQuota
             result.AddRange(pinned);
 
             // Pins are an explicit request to keep a provider visible. The active tile is useful context and
-            // follows the pins; the routed display cap decides whether it has room to render it.
+            // follows the pins and gives way when there is not room to render it.
             if (present
                 && active is { } a
                 && isVisible(a)

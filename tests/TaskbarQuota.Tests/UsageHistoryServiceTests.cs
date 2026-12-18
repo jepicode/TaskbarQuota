@@ -6,8 +6,51 @@ using Xunit;
 
 namespace TaskbarQuota.Tests
 {
+    [Collection(WidgetRowSettingsCollection.Name)]
     public sealed class UsageHistoryServiceTests
     {
+        [Fact]
+        public async Task AntigravityHistory_RemainsAvailableWhenQuotaIsMissing()
+        {
+            var directory = CreateTemporaryDirectory();
+            var originalDiscovery = UsageHistoryService.DiscoverFilesOverrideForTesting;
+            try
+            {
+                var path = Path.Combine(directory, "session.db");
+                CreateAntigravityDatabase(path, AntigravityGenerationBlob(
+                    "gemini-3.8-flash", 1319, DateTimeOffset.Now.AddMinutes(-5),
+                    AntigravityUsageBlob(100, 80, 20, 30, 25, 55, "response")));
+                UsageHistoryService.DiscoverFilesOverrideForTesting = id => id == ProviderId.Antigravity
+                    ? new[] { path } : Array.Empty<string>();
+                var service = new UsageService();
+                service.Register(new UnavailableAntigravityProvider());
+
+                var result = await service.FetchAsync(ProviderId.Antigravity);
+
+                Assert.False(result.Ok);
+                Assert.Null(result.Fetch);
+                Assert.Equal(230UL, result.History!.Last30Days!.Tokens);
+                Assert.False(service.TryGetLastSuccessfulLiveResult(ProviderId.Antigravity, out _));
+            }
+            finally
+            {
+                UsageHistoryService.DiscoverFilesOverrideForTesting = originalDiscovery;
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        private sealed class UnavailableAntigravityProvider : IUsageProvider
+        {
+            public ProviderId Id => ProviderId.Antigravity;
+            public string DisplayName => "Antigravity";
+            public string SessionLabel => "Gemini";
+            public string WeeklyLabel => "Non-Gemini";
+            public BillingKind Billing => BillingKind.Subscription;
+
+            public Task<ProviderFetchResult> FetchUsageAsync(CancellationToken ct = default)
+                => throw new ProviderException(ProviderErrorKind.NotInstalled, "CLI unavailable");
+        }
+
         [Fact]
         public void CodexTokenEvents_AggregateIntoTodayAndModelBreakdown()
         {
@@ -647,6 +690,100 @@ namespace TaskbarQuota.Tests
                 Assert.Equal(30UL, history.Today.CachedInputTokens);
                 Assert.Equal(50UL, history.Today.OutputTokens);
                 Assert.Equal(10UL, history.Today.ReasoningTokens);
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        [Fact]
+        public void AntigravityDatabase_OverRowLimit_CapsRowsWithoutThrowing()
+        {
+            var directory = CreateTemporaryDirectory();
+            try
+            {
+                var path = Path.Combine(directory, "capped.db");
+                var timestamp = new DateTimeOffset(2026, 4, 15, 10, 0, 0, TimeSpan.Zero);
+                using (var connection = new SqliteConnection($"Data Source={path};Pooling=False"))
+                {
+                    connection.Open();
+                    Execute(connection, "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0);");
+                    using var tx = connection.BeginTransaction();
+                    using var command = connection.CreateCommand();
+                    command.Transaction = tx;
+                    command.CommandText = "INSERT INTO gen_metadata (idx,data,size) VALUES ($idx,$data,$size)";
+                    var idxParam = command.Parameters.Add("$idx", SqliteType.Integer);
+                    var dataParam = command.Parameters.Add("$data", SqliteType.Blob);
+                    var sizeParam = command.Parameters.Add("$size", SqliteType.Integer);
+                    for (int i = 0; i < 15; i++)
+                    {
+                        var usage = AntigravityUsageBlob(10, 5, 0, 0, 0, 5, $"resp-{i}");
+                        var blob = AntigravityGenerationBlob("gemini-3.7-flash", 0, timestamp, usage);
+                        idxParam.Value = i;
+                        dataParam.Value = blob;
+                        sizeParam.Value = blob.Length;
+                        command.ExecuteNonQuery();
+                    }
+                    tx.Commit();
+                }
+
+                var items = AntigravityUsageDatabaseReader.Read(path, maxRowsPerTable: 10);
+
+                Assert.Equal(10, items.Count);
+                Assert.True(AntigravityUsageDatabaseReader.MaxRowsPerTable >= 100_000);
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        [Fact]
+        public void AntigravityDatabase_OverTenThousandSteps_ReadsSuccessfullyWithDefaultLimit()
+        {
+            var directory = CreateTemporaryDirectory();
+            try
+            {
+                var path = Path.Combine(directory, "long-session.db");
+                var timestamp = new DateTimeOffset(2026, 4, 15, 10, 0, 0, TimeSpan.Zero);
+                using (var connection = new SqliteConnection($"Data Source={path};Pooling=False"))
+                {
+                    connection.Open();
+                    Execute(connection, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);");
+                    Execute(connection, "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0);");
+                    using var tx = connection.BeginTransaction();
+                    using (var stepCmd = connection.CreateCommand())
+                    {
+                        stepCmd.Transaction = tx;
+                        stepCmd.CommandText = "INSERT INTO steps (idx,metadata) VALUES ($idx,$meta)";
+                        var idxParam = stepCmd.Parameters.Add("$idx", SqliteType.Integer);
+                        var metaParam = stepCmd.Parameters.Add("$meta", SqliteType.Blob);
+                        var emptyBlob = Array.Empty<byte>();
+                        for (int i = 0; i < 10_050; i++)
+                        {
+                            idxParam.Value = i;
+                            metaParam.Value = emptyBlob;
+                            stepCmd.ExecuteNonQuery();
+                        }
+                    }
+                    var usage = AntigravityUsageBlob(120, 40, 0, 0, 0, 40, "resp-long");
+                    var genBlob = AntigravityGenerationBlob("gemini-3.7-flash", 0, timestamp, usage);
+                    using (var genCmd = connection.CreateCommand())
+                    {
+                        genCmd.Transaction = tx;
+                        genCmd.CommandText = "INSERT INTO gen_metadata (idx,data,size) VALUES (0,$data,$size)";
+                        genCmd.Parameters.AddWithValue("$data", genBlob);
+                        genCmd.Parameters.AddWithValue("$size", genBlob.Length);
+                        genCmd.ExecuteNonQuery();
+                    }
+                    tx.Commit();
+                }
+
+                var items = AntigravityUsageDatabaseReader.Read(path);
+
+                var single = Assert.Single(items);
+                Assert.Equal(160UL, single.Tokens.TotalTokens);
             }
             finally
             {

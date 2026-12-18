@@ -294,7 +294,10 @@ namespace TaskbarQuota.ViewModels
             PricingText = string.Empty;
             PricingBrush = Ui.Res("TextFillColorSecondaryBrush");
             PricingVisibility = Visibility.Collapsed;
-            CreditWidgetToggle = new WidgetRowToggleViewModel(r.Id, new WidgetRowOption(WidgetSettingsService.RowCredits, "Credits"));
+            var creditWidgetRow = r.Id == ProviderId.Zai
+                ? new WidgetRowOption(WidgetSettingsService.RowPrimary, "Session")
+                : new WidgetRowOption(WidgetSettingsService.RowCredits, "Credits");
+            CreditWidgetToggle = new WidgetRowToggleViewModel(r.Id, creditWidgetRow);
             AdditionalUsageWidgetToggle = new WidgetRowToggleViewModel(r.Id, new WidgetRowOption(WidgetSettingsService.RowAdditionalUsage, "Additional usage"));
             ResetCreditsWidgetToggle = new WidgetRowToggleViewModel(r.Id, new WidgetRowOption(WidgetSettingsService.RowResetCredits, "Reset credits"));
             if (r.Ok && r.Fetch is { } f)
@@ -321,20 +324,19 @@ namespace TaskbarQuota.ViewModels
                 }
                 else if (r.Id == ProviderId.Antigravity)
                 {
-                    bars.Add(new BarViewModel(r.Id, WidgetSettingsService.RowPrimary, "Gemini Weekly", u.Primary));
+                    if (u.HasPrimaryWindow) bars.Add(new BarViewModel(r.Id, WidgetSettingsService.RowPrimary, "Gemini Weekly", u.Primary));
                     if (u.ModelSpecific != null) bars.Add(new BarViewModel(r.Id, WidgetSettingsService.RowModelSpecific, "Gemini 5h", u.ModelSpecific));
                     if (u.Secondary != null) bars.Add(new BarViewModel(r.Id, WidgetSettingsService.RowSecondary, "Non-Gemini Weekly", u.Secondary));
                     if (u.Monthly != null) bars.Add(new BarViewModel(r.Id, WidgetSettingsService.RowMonthly, "Non-Gemini 5h", u.Monthly));
                     foreach (var extra in u.ExtraRateWindows)
                     {
-                        if (TaskbarQuota.Usage.Providers.AntigravityProvider.IsSummaryExtraWindow(extra))
-                            bars.Add(new BarViewModel(r.Id, extra));
+                        bars.Add(new BarViewModel(r.Id, extra));
                     }
                     CostText = u.Cost != null ? $"{u.Cost.Label}: {u.Cost.Display}" : string.Empty;
                 }
                 else
                 {
-                    bool creditsOnly = r.Id is ProviderId.Copilot or ProviderId.Grok or ProviderId.Zai && u.Cost is { Label: "Credits" };
+                    bool creditsOnly = r.Id is ProviderId.Copilot or ProviderId.Grok && u.Cost is { Label: "Credits" };
                     if (!creditsOnly)
                     {
                         if (u.HasPrimaryWindow)
@@ -418,7 +420,7 @@ namespace TaskbarQuota.ViewModels
             TextMetricsVisibility = textMetrics.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             ResetCreditItems = resetCreditItems;
 
-            var usageHistory = r.Fetch?.Usage.UsageHistory ?? usageHistoryOverride;
+            var usageHistory = r.History ?? usageHistoryOverride;
             UsageHistoryDetails = ProviderUsageHistoryViewModel.From(usageHistory);
 
             var modelList = new List<ModelUsageItemViewModel>();

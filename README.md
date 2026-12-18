@@ -15,6 +15,9 @@
   <a href="https://github.com/zioder/TaskbarQuota/releases/latest">
     <img src="https://img.shields.io/badge/Download%20from-GitHub-24292f?logo=github&amp;logoColor=white&amp;labelColor=57606a" height="32" alt="Download from GitHub Releases" />
   </a>
+  <a href="https://github.com/zioder/TaskbarQuota/stargazers">
+    <img src="https://img.shields.io/github/stars/zioder/TaskbarQuota?style=for-the-badge&amp;logo=github&amp;label=Stars&amp;color=eab308&amp;labelColor=24292f" height="32" alt="GitHub Stars" />
+  </a>
 </p>
 
 https://github.com/user-attachments/assets/c339b79f-f3c6-4344-a6e6-bd6d60f75da2
@@ -27,7 +30,10 @@ Everything runs on your PC. TaskbarQuota has no account system, cloud backend, o
 
 TaskbarQuota supports Windows 10 version 2004 (build 19041) and newer. Windows 11 is recommended.
 
-- Install the signed build from the [Microsoft Store](https://apps.microsoft.com/detail/9n3kl49vfpvn?hl=en-US&gl=US&mode=direct).
+- Install the signed build from the [Microsoft Store](https://apps.microsoft.com/detail/9n3kl49vfpvn?hl=en-US&gl=US&mode=direct), or via `winget`:
+  ```powershell
+  winget install 9N3KL49VFPVN
+  ```
 - Or download the latest `x64` or `arm64` installer from [GitHub Releases](https://github.com/zioder/TaskbarQuota/releases/latest).
 
 GitHub installers are currently unsigned, so Windows SmartScreen may ask for confirmation. Choose **More info**, then **Run anyway**.
@@ -41,7 +47,7 @@ TaskbarQuota places a compact, draggable widget next to the notification area. I
 The widget can:
 
 - follow the active tool automatically;
-- keep up to four providers pinned, subject to available taskbar space;
+- keep providers pinned as taskbar space allows;
 - appear on each taskbar in a multi-monitor setup;
 - run as a floating always-on-top window instead;
 - show bars, percentages, or both, as used or remaining;
@@ -94,7 +100,7 @@ Notifications use the coordinator's existing provider refreshes. They work with 
 | Codex | Session and weekly windows, credits | Codex OAuth session |
 | GitHub Copilot | Chat and completion quotas | Environment, saved token, or GitHub CLI |
 | Claude | Session, weekly, and model windows | Claude OAuth session |
-| Antigravity | Local quota status | Running language server |
+| Antigravity | Quota from `agy usage --json` | [Antigravity CLI](#antigravity-quota-setup) |
 | Cursor | Plan usage and limits | Local app data or browser session |
 | OpenCode Zen | Spend and balance | Browser session or manual cookie |
 | OpenCode Go | Rolling, weekly, and monthly windows | Browser session or local data |
@@ -124,6 +130,10 @@ Modern Chromium browsers protect cookies with App-Bound Encryption, so TaskbarQu
 
 Cookie headers are session credentials. Do not paste them into issues or public chat.
 
+## Antigravity quota setup
+
+Install Antigravity CLI **1.5.22 or later** and sign in with `agy`. Use the same Google account as your desktop app or IDE. TaskbarQuota runs `agy usage --json` to refresh quota automatically. Local conversation history is available independently. Replenishment alerts require an account identifier, which the direct CLI output currently lacks.
+
 ## Build from source
 
 Requirements:
@@ -151,4 +161,4 @@ TaskbarQuota is available under the [MIT License](LICENSE).
 
 ## Support
 
-If you find TaskbarQuota useful, you can [support its development](https://www.buymeacoffee.com/zioder).
+If TaskbarQuota helps you stay ahead of rate limits, consider [starring the repository on GitHub](https://github.com/zioder/TaskbarQuota) — it helps other developers discover it. You can also [support its development](https://www.buymeacoffee.com/zioder).
